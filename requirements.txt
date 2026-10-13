@@ -1,1 +1,4 @@
 gsply==0.4.6
+# The publisher builds its static transform with Rotation.from_matrix, new
+# in 1.4. gsply does not bring scipy with it.
+scipy>=1.4
