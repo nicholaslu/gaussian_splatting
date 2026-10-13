@@ -1,0 +1,234 @@
+# Gaussian splatting for ROS 2
+
+An RViz display for 3D Gaussian splatting (3DGS) scenes, the message it draws
+them from, and a tool that publishes a trained scene from its `.ply` file.
+
+The display sorts, culls and projects the splats on the GPU - Metal compute on
+macOS, OpenGL 4.3 compute on Linux - and keeps a full-size scene interactive
+while the camera moves: a scene the size of Garden, 5.8 million splats,
+prepares in about 10 ms a frame on an Apple M3 and under 3 ms on an RTX 4090.
+Where
+neither backend is available it sorts on the CPU instead, which is correct but
+much slower for large scenes.
+
+## Packages
+
+| Package | Contents |
+| --- | --- |
+| `gaussian_splatting_msgs` | [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg) |
+| `gaussian_splatting_rviz_plugins` | The `GaussianSplatting` RViz display |
+| `gaussian_splatting` | Metapackage depending on both |
+
+`tools/` holds the publishers and the developer scripts described below, and
+`docs/` the design notes.
+
+## Platforms
+
+| Platform | RViz | View preparation |
+| --- | --- | --- |
+| Linux | Stock RViz (OpenGL) | OpenGL 4.3 compute, where the driver offers it |
+| macOS | RViz with Ogre's Metal render system | Metal compute |
+| macOS | Stock RViz (OpenGL) | CPU: macOS stops at OpenGL 4.1 |
+| iPadOS | Display linked into the application | Metal compute |
+| Windows | Stock RViz | CPU only (untested) |
+
+Tested on ROS 2 Humble on Ubuntu 22.04 with an RTX 4090, ROS 2 Jazzy on macOS
+with an Apple M3, and an iPad mini.
+
+Two things come from a patched `rviz_ogre_vendor` rather than from stock RViz:
+
+- **Linux:** `GLRenderSystem::setIndirectDrawBuffer`, which lets the GPU set
+  the number of splats drawn. Without it the display still works on stock
+  Ogre, but draws an instance for every splat in the scene and leaves the
+  ones that were culled empty. The build detects which Ogre it has.
+- **macOS:** Ogre's Metal render system, built with
+  `OGRE_BUILD_RENDERSYSTEM_METAL` and a set of fixes to Ogre 1.12's Metal
+  code, and RViz changed to select it. Offscreen antialiasing on Metal needs
+  one more of those fixes. These patches are not part of this repository.
+
+## Building
+
+```bash
+cd ~/ros2_ws/src
+git clone https://github.com/nicholaslu/gaussian_splatting.git
+cd ~/ros2_ws
+colcon build --packages-up-to gaussian_splatting
+source install/setup.bash
+```
+
+The publisher needs a few Python packages of its own:
+
+```bash
+pip install -r src/gaussian_splatting/requirements.txt
+```
+
+## Quick start
+
+Publish a trained scene once, and keep it for anyone who subscribes later:
+
+```bash
+python3 src/gaussian_splatting/tools/publish_gaussian_ply.py \
+    point_cloud.ply --frame-id splats --parent-frame map --align-ground --latch
+```
+
+Then in RViz:
+
+1. Set **Fixed Frame** to `map`.
+2. **Add** → `gaussian_splatting_rviz_plugins` → **GaussianSplatting**.
+3. Set its **Topic** to `/gaussian_splats`, and under it set **Durability
+   Policy** to **Transient Local**. `--latch` publishes the scene once with
+   transient local durability; a volatile subscriber that starts afterwards
+   never receives it.
+
+The **Status** of the display reports which view preparation is in use, and
+why it fell back if it did.
+
+### Publisher options
+
+Reconstructions are rarely upright in a ROS frame: 3DGS scenes are usually
+Y-up, and COLMAP leaves a residual tilt. The publisher never rotates the data
+itself, because the spherical harmonics would have to be rotated with it.
+Instead `--parent-frame` publishes a static transform from that frame to
+`--frame-id`, and the display evaluates colour in the splats' own frame.
+
+| Option | Default | |
+| --- | --- | --- |
+| `--topic` | `/gaussian_splats` | |
+| `--frame-id` | `map` | Frame of the splats |
+| `--parent-frame` | none | Publish a static transform from this frame to `--frame-id` |
+| `--align-ground` | off | Fit the scene's dominant plane and lay it flat at z = 0 |
+| `--ground-up X Y Z` | none | Rough up direction in the PLY's frame, to tell floor from ceiling; COLMAP scenes are usually `0 -1 0` |
+| `--rpy R P Y`, `--xyz X Y Z` | zero | The transform by hand, in radians and metres, instead of `--align-ground` |
+| `--latch` | off | Publish once, transient local, instead of at `--rate` |
+| `--rate` | 1.0 | Publish rate in Hz without `--latch` |
+| `--stride`, `--max-splats` | 1, all | Publish every n-th splat, or at most n |
+
+`publish_ogre_gaussian_mesh.py` publishes splats stored instead as an Ogre
+point-list `.mesh` (half-float positions and covariances, RGBA colour), with
+degree-0 colour only.
+
+### Large scenes over a network
+
+A full scene is over a gigabyte in one message. Fast DDS sends the fragments
+of a large sample unpaced, which overflows the receiver's socket buffer on a
+slow link until the sample never completes. For publishing to another machine,
+pace it with the profile in `tools/`:
+
+```bash
+export FASTRTPS_DEFAULT_PROFILES_FILE=$PWD/src/gaussian_splatting/tools/fastdds_large_sample.xml
+```
+
+## The message
+
+`GaussianSplats` holds N splats as parallel arrays, in the frame of its
+header. It carries the parameters in their definitional form, not the
+optimiser's: linear scales (standard deviations, in metres), linear opacity,
+normalised quaternions in ROS order (x, y, z, w), and raw spherical harmonic
+coefficients (the display evaluates up to degree 3). 3DGS `.ply` files store log-scales,
+logit-opacities and unnormalised (w, x, y, z) quaternions, which the publisher
+converts. `rasterize_mode` and `eps2d` describe how the opacities were trained,
+so that data from antialiased training (Mip-Splatting) is drawn as it was
+fitted. See [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg)
+for the exact layout.
+
+The message also defines 2D Gaussian splats (`TYPE_2DGS`); the display does
+not draw them yet and reports an error.
+
+## Display properties
+
+Each property's help text in RViz says what it costs and gains, with
+measurements. In brief:
+
+| Property | Default | |
+| --- | --- | --- |
+| Sigma Radius | 3.0 | Extent of each splat's quad in standard deviations; fill cost goes with its square |
+| Visibility Culling | on | Skip splats outside the view frustum |
+| ↳ Minimum Screen Radius | 0 | Also skip splats smaller than this many pixels |
+| ↳ Minimum Contribution | 0 | Also skip splats adding up to less than this many opaque pixels; 0.1-0.25 saves 10-18% of the splat pass on Garden |
+| Incremental Preparation | on | While the camera moves, draw from the last complete draw order and build the next one over five frames |
+| ↳ Colour Refresh | Half per frame | Re-evaluate view-dependent colour for the moving camera: Off, Half per frame or Every frame |
+| Offscreen Rendering | on | Draw the splats into their own target and composite it, avoiding the window's 4x MSAA |
+| ↳ Render Scale | 1.0 | Resolution of that target relative to the window |
+| ↳ Antialiasing | Off | MSAA for the target; smooths only where other displays occlude the splats |
+| ↳ Precision | Half float | Blend in half float rather than 8 bits, which loses faint layers and clips highlights |
+| ↳ Upscaling | MetalFX | Enlarge a reduced-resolution target with MetalFX's spatial upscaler, or bilinear; Metal only |
+| ↳ Static Refresh Interval | 0.5 s | Reuse the splat image while nothing changes; redraw at this interval for occlusion by other moving displays |
+
+Incremental Preparation, Colour Refresh and Minimum Contribution need GPU view
+preparation.
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `GSPLAT_GPU_BACKEND` | `auto` (default), `metal`, `opengl` or `cpu` |
+| `GSPLAT_DISABLE_GPU_PREPARATION` | Any value: prepare on the CPU |
+| `GSPLAT_PROFILE_GPU=1` | Run the preparation stages synchronously and report their times in the display's status |
+| `GSPLAT_PROFILE_CPU` | Any value: log the CPU preparation's stage times |
+| `GSPLAT_GL_NO_SUBGROUPS=1` | Do not use subgroup ballots in the OpenGL sort, even where the driver offers them |
+
+On macOS with the Metal-enabled RViz, `RVIZ_RENDER_SYSTEM=opengl` selects
+RViz's OpenGL renderer instead, and with it CPU preparation.
+
+## Performance
+
+The Garden scene, 5,834,784 splats with degree-3 spherical harmonics; on the
+M3 at 2940x1905, and on the RTX 4090 a synthetic scene of the same size:
+
+| | Apple M3 | RTX 4090 |
+| --- | ---: | ---: |
+| Full preparation, camera still | 26-28 ms | 5.9 ms |
+| Incremental frame, camera moving | 8-10 ms | 1.2 ms (at most 2.5) |
+| Incremental frame, Colour Refresh every frame | 18-20 ms | 3.0 ms |
+
+These are GPU times for view preparation; the RTX 4090 figures were measured
+headless by the OpenGL verifier, not in RViz. Rasterising the splats comes on
+top, and on the M3 it is the larger cost: about 31 ms at 2940x1905, mostly
+geometry rather than fill, so Render Scale saves little there (25 ms at a
+quarter of the pixels) while Minimum Contribution and Sigma Radius do. The
+measurements and the reasons behind each design choice are in
+[`docs/gpu_sorting_plan.md`](docs/gpu_sorting_plan.md).
+
+## Testing
+
+```bash
+colcon test --packages-select gaussian_splatting_rviz_plugins
+colcon test-result --verbose
+```
+
+This runs the ament linters and a verifier for the GPU backend the platform
+has. `verify_gpu_preparation` (macOS) and `verify_gl_preparation` (Linux, an
+OpenGL 4.3 context through EGL, no display needed) check the GPU's draw order,
+colours and projected splats against the CPU path on synthetic scenes, splat
+by splat, including incremental preparation and colour refresh. The OpenGL
+verifier skips where it cannot get a context. Run either by hand without
+`--quick` for the full set and stage timings.
+
+`tools/check_linux_build.sh` builds a commit from scratch on a Linux machine
+over ssh, against both the patched and the stock Ogre, which compile the
+OpenGL path differently.
+
+## Known issues
+
+- 2D Gaussian splats (`TYPE_2DGS`) are not drawn.
+- The CPU fallback on OpenGL addresses its data texture through a float, which
+  is exact only up to 5,592,405 splats; above that some splats may read a
+  neighbour's data. GPU preparation is not affected. See
+  [`docs/known_issues.md`](docs/known_issues.md).
+
+## Documentation
+
+- [`docs/gpu_sorting_plan.md`](docs/gpu_sorting_plan.md): how GPU view
+  preparation works, what was measured, and what is still open
+- [`docs/opengl_garden_performance_findings.md`](docs/opengl_garden_performance_findings.md):
+  the investigation that led to the OpenGL backend's current shape
+- [`docs/known_issues.md`](docs/known_issues.md)
+
+## License
+
+Not yet chosen; the `package.xml` files do not declare one.
+
+The GPU radix sort and compaction are adapted from
+[MetalSprocketsGaussianSplats](https://github.com/schwa/MetalSprocketsGaussianSplats)
+by Jonathan Wight, under the MIT License; see
+[`THIRD_PARTY_NOTICES.md`](gaussian_splatting_rviz_plugins/THIRD_PARTY_NOTICES.md).
