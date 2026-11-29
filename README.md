@@ -131,8 +131,12 @@ so that data from antialiased training (Mip-Splatting) is drawn as it was
 fitted. See [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg)
 for the exact layout.
 
-The message also defines 2D Gaussian splats (`TYPE_2DGS`); the display does
-not draw them yet and reports an error.
+The message also defines 2D Gaussian splats (`TYPE_2DGS`, oriented discs).
+The display draws them as the 2DGS reference does, intersecting each pixel's
+ray with the disc, but only with OpenGL 4.3 GPU preparation; elsewhere it
+reports an error. The publisher reads both kinds of `.ply` and tells them
+apart by their number of scales. See
+[`docs/2dgs_rendering.md`](docs/2dgs_rendering.md).
 
 ## Display properties
 
@@ -210,7 +214,9 @@ OpenGL path differently.
 
 ## Known issues
 
-- 2D Gaussian splats (`TYPE_2DGS`) are not drawn.
+- 2D Gaussian splats (`TYPE_2DGS`) are drawn only with OpenGL 4.3 GPU
+  preparation: not on Metal, and not by the CPU fallback. Minimum
+  Contribution does not apply to them.
 - The CPU fallback on OpenGL addresses its data texture through a float, which
   is exact only up to 5,592,405 splats; above that some splats may read a
   neighbour's data. GPU preparation is not affected. See
@@ -222,6 +228,8 @@ OpenGL path differently.
   preparation works, what was measured, and what is still open
 - [`docs/opengl_garden_performance_findings.md`](docs/opengl_garden_performance_findings.md):
   the investigation that led to the OpenGL backend's current shape
+- [`docs/2dgs_rendering.md`](docs/2dgs_rendering.md): how 2D Gaussian splats
+  are drawn, and how that was checked against the reference
 - [`docs/known_issues.md`](docs/known_issues.md)
 
 ## License

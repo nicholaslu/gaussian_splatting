@@ -6,8 +6,10 @@ Status:
 - The publisher loads 2DGS PLYs.
 - The CPU reference, `projectSurfel()` and `surfelAlpha()` in `splat_view.hpp`,
   matches the reference rasteriser (see "Verification").
-- The display still rejects `TYPE_2DGS`: the GPU backends and shaders are not
-  written yet.
+- OpenGL 4.3 GPU preparation projects discs as the CPU reference does, and
+  the display draws them. Metal and the CPU fallback do not yet; there the
+  display reports an error for `TYPE_2DGS`.
+- Minimum Contribution does not apply to discs yet.
 
 This specifies how the display will draw 2D Gaussian splats (2DGS, Huang et
 al., SIGGRAPH 2024) so that they match the reference renderer. It was written
@@ -146,10 +148,13 @@ instance then carries:
 That is about 80 bytes per splat, against 48 today: about 190 MB more for a
 scene the size of Garden.
 
-The fragment shader runs the per-pixel formula on `gl_FragCoord`, converted
-to the reference's pixel convention and flipped for render textures. A box
-with a quad in screen space, rather than the disc's own 3D quad, is what
-makes the low-pass filter possible.
+The vertex shader (`gsplat_surfel.vert`) places the box's corners and hands
+the fragment shader each fragment's position in the reference's pixel
+convention as an interpolated value, so the render target's origin and
+Ogre's flip of render textures never enter the formula. The fragment shader
+(`gsplat_surfel.frag`) then runs the per-pixel formula. A box with a quad in
+screen space, rather than the disc's own 3D quad, is what makes the low-pass
+filter possible.
 
 **Footprint.** The box covers both regions where `alpha >= 1/255` can hold:
 
@@ -164,17 +169,10 @@ the cutoff. It is the same rule the 3DGS path uses.
 
 **Backends, in order:**
 
-1. A CPU reference in `splat_view.hpp`.
-2. OpenGL 4.3, checked by `verify_gl_preparation` on Shannon.
+1. A CPU reference in `splat_view.hpp`. Done.
+2. OpenGL 4.3, checked by `verify_gl_preparation` on Shannon. Done.
 3. Metal.
 4. The GLSL 1.20 shaders of the CPU fallback path.
-
-The verifiers will gain 2DGS scenes with these cases:
-
-- discs seen face-on and edge-on;
-- discs smaller than a pixel;
-- discs crossing the near plane;
-- an orthographic camera.
 
 ## Decisions
 
@@ -225,6 +223,52 @@ Negative controls show the comparison can fail:
 With the display's own boxes, at most 0.011 and below 0.13% of channels
 differ. These are the faint edges of large discs beyond where the reference
 cuts them off at tile edges.
+
+### OpenGL 4.3 against the CPU reference
+
+`verify_gl_preparation` compares every disc OpenGL 4.3 prepares with
+`projectSurfel()`:
+
+- the transform, filter centre, box, depth and colour;
+- `surfelAlpha()` from both, on a 5x5 grid over the box.
+
+Its 2DGS scenes are random discs plus six special discs: one seen edge-on,
+one nearly edge-on, two smaller than a pixel, one face-on close up, and one
+crossing the plane through the camera. They run full, with a narrower view,
+incrementally, with Colour Refresh, without the filter and without culling.
+The full run adds a scene of Garden's size, 2,500,261 discs.
+
+On Shannon all 55 checks of the full run pass, 3DGS ones included. No scene
+uses an orthographic camera yet. Moving
+the pixel centres half a pixel in the shader, as a negative control, fails 21
+checks.
+
+Two tolerances follow from float arithmetic rather than from the code:
+
+- **Nearly edge-on discs.** There the two planes whose crossing is the
+  pixel's ray meet the disc in almost the same line, and `(u, v)` moves by
+  percent when `T` is rounded once differently. One disc had `rho` 5.74 and
+  6.11 from transforms a last digit apart. The verifier skips alpha samples
+  where the sine between those lines is below 1e-3 and reports how many it
+  skipped: 563 of about 24 million on the Garden-sized scene. The reference
+  rasteriser is as sensitive there.
+- **Boxes reaching far off screen.** Each box edge is the conic's centre
+  plus or minus its half-extent. For a disc that nearly reaches the plane
+  through the camera, both can be millions of pixels. One box reached from
+  -2.7e6 px to 65 px, and its near edge was rounded to 1/8 px. The box
+  tolerance grows by 1e-6 of the box's largest coordinate.
+
+At Garden's size, with 953,334 discs visible, a full preparation takes
+3.2 ms on the RTX 4090. An incremental frame takes 0.8 ms on the GPU.
+
+### In RViz
+
+The trained Garden model (see "Test data") was published with
+`publish_gaussian_ply.py --align-ground --latch` and drawn in RViz on Shannon
+at 1920x1040. It shows no holes or seams. It ran at about 940 fps with the
+camera still and 660-730 fps orbiting, with the GPU about half busy. The 3DGS
+model of the same scene, with 5.8 million splats, runs at 250-290 fps
+orbiting.
 
 ## Test data
 

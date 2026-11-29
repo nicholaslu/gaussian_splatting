@@ -180,7 +180,85 @@ inline ProjectionParameters makeProjection(float antialiased)
   projection.eps2d = 0.3f;
   projection.antialiased = antialiased;
   projection.sigma_radius = 3.0f;
+  projection.near_clip = near_clip;
   return projection;
+}
+
+// The same camera for 2D Gaussian splats: the 2DGS reference's filter
+// variance, and no antialiasing compensation, which 2DGS does not have.
+inline ProjectionParameters makeSurfelProjection()
+{
+  ProjectionParameters projection = makeProjection(0.0f);
+  projection.eps2d = 0.5f;
+  return projection;
+}
+
+// A random unit quaternion, (x, y, z, w).
+inline void randomQuaternion(float * quat)
+{
+  float length = 0.0f;
+  do {
+    length = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+      quat[i] = uniform(-1.0f, 1.0f);
+      length += quat[i] * quat[i];
+    }
+  } while (length < 0.01f || length > 1.0f);
+  length = std::sqrt(length);
+  for (int i = 0; i < 4; ++i) {
+    quat[i] /= length;
+  }
+}
+
+// makeScene() as 2D Gaussian splats: discs at random orientations, with the
+// third scale zero as the display stores them. The first few are the cases
+// the 2DGS projection treats specially: discs seen exactly and nearly
+// edge-on, discs a fraction of a pixel across, and discs whose ellipse
+// reaches the plane through the camera, which are drawn over the viewport.
+inline Scene makeSurfelScene(std::uint32_t count, std::uint32_t coefficients, Layout layout)
+{
+  Scene scene = makeScene(count, coefficients, layout);
+  for (SplatRecord & record : scene.records) {
+    randomQuaternion(record.quat);
+    record.scale[2] = 0.0f;
+  }
+  // Disc normals are the rotation's third column; (x, y, z, w) below.
+  const float half = 0.70710678f;
+  const struct
+  {
+    float position[3];
+    float scale[2];
+    float quat[4];
+  } special[] = {
+    // Normal along +x, seen edge-on from the camera on the -z axis.
+    {{0.0f, 0.5f, -3.0f}, {0.2f, 0.1f}, {0.0f, half, 0.0f, half}},
+    // Nearly edge-on.
+    {{0.4f, -0.3f, -4.0f}, {0.15f, 0.15f}, {0.0f, 0.70f, 0.0f, 0.714f}},
+    // Far smaller than a pixel.
+    {{0.2f, 0.1f, -6.0f}, {0.0005f, 0.0003f}, {0.0f, 0.0f, 0.0f, 1.0f}},
+    {{-0.5f, 0.4f, -9.0f}, {0.0008f, 0.0002f}, {0.3f, 0.1f, 0.2f, 0.93f}},
+    // Face-on, a little in front of the camera: its ellipse reaches the
+    // camera's plane only when tilted, as the next one is.
+    {{0.0f, 0.0f, -0.6f}, {0.3f, 0.3f}, {0.0f, 0.0f, 0.0f, 1.0f}},
+    {{0.1f, 0.0f, -0.5f}, {0.4f, 0.2f}, {0.0f, half, 0.0f, half}},
+  };
+  const std::size_t specials = std::min<std::size_t>(count, sizeof(special) / sizeof(special[0]));
+  for (std::size_t i = 0; i < specials; ++i) {
+    SplatRecord & record = scene.records[i];
+    std::memcpy(record.position, special[i].position, sizeof(record.position));
+    record.scale[0] = special[i].scale[0];
+    record.scale[1] = special[i].scale[1];
+    record.scale[2] = 0.0f;
+    float length = 0.0f;
+    for (int c = 0; c < 4; ++c) {
+      length += special[i].quat[c] * special[i].quat[c];
+    }
+    for (int c = 0; c < 4; ++c) {
+      record.quat[c] = special[i].quat[c] / std::sqrt(length);
+    }
+    record.opacity = 0.9f;
+  }
+  return scene;
 }
 
 struct Reference
@@ -305,6 +383,125 @@ inline double quadDifference(
   worst = std::max(worst, scaledError(got.visible_radius, want.visible_radius, 1e-5, 1e-4));
   worst = std::max(worst, scaledError(got.colour[3], want.colour[3], 1e-5, 1e-3));
   return worst;
+}
+
+inline bool emptySurfel(const ProjectedSurfel & s)
+{
+  ProjectedSurfel empty{};
+  empty.depth = 2.0f;
+  return std::memcmp(&s, &empty, sizeof(s)) == 0;
+}
+
+// How far two projected discs disagree, in units of what float rounding can
+// explain, as quadDifference() for 3D splats. What a disc draws is checked
+// directly: surfelAlpha() at a grid of pixels over the part of the expected
+// box inside the viewport, so that the transform rows, which scale with depth,
+// are compared by their effect where it is seen. Off screen, a disc close to
+// the camera and seen obliquely meets the rays at grazing angles, where its
+// alpha is as sensitive to rounding as it is irrelevant. An alpha within
+// rounding of the cutoff may land either side of it. The box and the filter
+// centre are compared in pixels; the box comes from the square root of a
+// difference, and its faint edge draws next to nothing.
+// How well (u, v) is determined at pixel (x, y): the sine of the angle
+// between the screen-space traces of the planes x T_w - T_u and y T_w - T_v.
+inline double intersectionSine(const ProjectedSurfel & s, float x, float y)
+{
+  const float * t = s.transform;
+  const double dx = x;
+  const double dy = y;
+  const double k[2] = {dx * t[6] - t[0], dx * t[7] - t[1]};
+  const double l[2] = {dy * t[6] - t[3], dy * t[7] - t[4]};
+  const double length = std::hypot(k[0], k[1]) * std::hypot(l[0], l[1]);
+  return length > 0.0 ? std::fabs(k[0] * l[1] - k[1] * l[0]) / length : 0.0;
+}
+
+// Alpha samples surfelDifference() has skipped as ill-conditioned, reported
+// by the verifier so a change that made many discs so cannot pass unseen.
+inline std::size_t & illConditionedSamples()
+{
+  static std::size_t count = 0;
+  return count;
+}
+
+inline double surfelDifference(
+  const ProjectedSurfel & got, const ProjectedSurfel & want,
+  const ProjectionParameters & projection)
+{
+  if (emptySurfel(got) || emptySurfel(want)) {
+    return emptySurfel(got) == emptySurfel(want) ? 0.0 : 1e9;
+  }
+  // Positions are compared as far as they can matter: the box within the
+  // viewport, and the filter centre within its reach of the viewport. A disc
+  // whose ellipse nearly touches the camera's plane has a nearly singular
+  // conic, and its filter centre can land millions of pixels away, rounding
+  // in proportion.
+  double worst = 0.0;
+  const float reach = projection.sigma_radius * std::sqrt(std::max(projection.eps2d, 0.0f)) + 1.0f;
+  for (int i = 0; i < 2; ++i) {
+    const float size = projection.viewport_size[i];
+    const auto onScreen = [size](float v, float margin) {
+        return std::min(std::max(v, -1.0f - margin), size + margin);
+      };
+    worst = std::max(
+      worst, scaledError(
+        onScreen(got.filter_centre[i], reach), onScreen(want.filter_centre[i], reach),
+        1e-2, 1e-4));
+    // Each edge is the conic's centre plus or minus its half-extent, so an
+    // edge on screen can be the difference of two numbers far larger: a box
+    // reaching from -2.7e6 px to 65 px had its near edge rounded to 1/8 px.
+    const double spread =
+      1e-6 * std::max(std::fabs(want.box_min[i]), std::fabs(want.box_max[i]));
+    worst = std::max(
+      worst, scaledError(onScreen(got.box_min[i], 0.0f), onScreen(want.box_min[i], 0.0f),
+      5e-2 + spread, 1e-3));
+    worst = std::max(
+      worst, scaledError(onScreen(got.box_max[i], 0.0f), onScreen(want.box_max[i], 0.0f),
+      5e-2 + spread, 1e-3));
+  }
+  worst = std::max(worst, scaledError(got.depth, want.depth, 1e-5, 1e-5));
+  worst = std::max(worst, scaledError(got.colour[3], want.colour[3], 1e-6, 1e-6));
+  const float cutoff_band = 2.0f / 255.0f;
+  const float low[2] = {
+    std::max(want.box_min[0], 0.0f), std::max(want.box_min[1], 0.0f)};
+  const float high[2] = {
+    std::min(want.box_max[0], projection.viewport_size[0] - 1.0f),
+    std::min(want.box_max[1], projection.viewport_size[1] - 1.0f)};
+  if (low[0] > high[0] || low[1] > high[1]) {
+    return worst;
+  }
+  for (int gy = 0; gy <= 4; ++gy) {
+    for (int gx = 0; gx <= 4; ++gx) {
+      const float x = std::round(low[0] + (high[0] - low[0]) * static_cast<float>(gx) / 4.0f);
+      const float y = std::round(low[1] + (high[1] - low[1]) * static_cast<float>(gy) / 4.0f);
+      const float a = surfelAlpha(got, x, y, projection.eps2d, projection.near_clip);
+      const float b = surfelAlpha(want, x, y, projection.eps2d, projection.near_clip);
+      if (a <= cutoff_band && b <= cutoff_band) {
+        continue;
+      }
+      // Where the disc is seen nearly edge-on, the two planes whose crossing
+      // is the pixel's ray meet the disc at almost the same line, and (u, v)
+      // moves by percent when T is rounded once differently: a disc whose
+      // planes met at a sine of 2e-4 had rho 5.74 and 6.11 for transforms a
+      // last digit apart. Float on either side cannot settle alpha there.
+      if (intersectionSine(want, x, y) < 1e-3) {
+        ++illConditionedSamples();
+        continue;
+      }
+      worst = std::max(worst, std::fabs(static_cast<double>(a) - b) / 2e-3);
+    }
+  }
+  return worst;
+}
+
+inline void printSurfel(const char * label, const ProjectedSurfel & s)
+{
+  std::printf(
+    "    %s T (%.7g %.7g %.7g | %.7g %.7g %.7g | %.7g %.7g %.7g) filter (%.7g, %.7g) "
+    "box (%.7g, %.7g)-(%.7g, %.7g) depth %.7g rgba (%.5g, %.5g, %.5g, %.5g)\n", label,
+    s.transform[0], s.transform[1], s.transform[2], s.transform[3], s.transform[4],
+    s.transform[5], s.transform[6], s.transform[7], s.transform[8], s.filter_centre[0],
+    s.filter_centre[1], s.box_min[0], s.box_min[1], s.box_max[0], s.box_max[1], s.depth,
+    s.colour[0], s.colour[1], s.colour[2], s.colour[3]);
 }
 
 inline void printQuad(const char * label, const ProjectedInstance & q)

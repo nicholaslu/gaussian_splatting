@@ -277,7 +277,10 @@ struct alignas (16) ProjectionParameters
   // Splats whose whole footprint adds up to less than this many fully opaque
   // pixels are not drawn; 0 draws every splat. See splatContribution().
   float min_contribution;
-  float pad[3];
+  // The camera's near clip distance. 2D Gaussian splats are culled by their
+  // centre's view depth against it; see projectSurfel().
+  float near_clip;
+  float pad[2];
 };
 static_assert(sizeof(ProjectionParameters) == 176, "Metal projection layout changed");
 
@@ -510,9 +513,10 @@ inline float surfelConic(
 }
 
 // Projects a TYPE_2DGS splat, whose record holds its two scales and a zero
-// third. Returns false for a splat that draws nothing: its centre no farther
-// than near_clip in view depth, an opacity below the cutoff, or a transform
-// with no defined filter centre.
+// third. Returns false for a splat that draws nothing - its centre no farther
+// than q.near_clip in view depth, an opacity below the cutoff, or a transform
+// with no defined filter centre - and leaves it an empty box outside the clip
+// volume, as projectSplat() leaves a rejected 3D splat.
 //
 // Departures from the reference, all deliberate and in
 // docs/2dgs_rendering.md: the near distance is the camera's rather than a
@@ -522,9 +526,10 @@ inline float surfelConic(
 // the whole viewport rather than the reference's collapsed box.
 inline bool projectSurfel(
   const ProjectionParameters & q, const SplatRecord & splat, const float colour[3],
-  float near_clip, ProjectedSurfel & out)
+  ProjectedSurfel & out)
 {
   out = ProjectedSurfel{};
+  out.depth = 2.0f;
   const float alpha_cutoff = 1.0f / 255.0f;
   const float alpha = splat.opacity;
   if (alpha < alpha_cutoff) {
@@ -540,7 +545,7 @@ inline bool projectSurfel(
   // Ogre's cameras look down -z.
   const float view_depth = -row(q.worldview_rows, 2);
   const float clip_w = row(q.worldviewproj_rows, 3);
-  if (view_depth <= near_clip || clip_w <= 0.0f) {
+  if (view_depth <= q.near_clip || clip_w <= 0.0f) {
     return false;
   }
 

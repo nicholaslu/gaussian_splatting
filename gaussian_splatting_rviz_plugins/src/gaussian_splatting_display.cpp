@@ -66,6 +66,7 @@ namespace
 constexpr const char * kResourceGroup = "GaussianSplattingRviz";
 constexpr const char * kMaterialName = "GaussianSplatting/RViz";
 constexpr const char * kProjectedMaterialName = "GaussianSplatting/RVizProjected";
+constexpr const char * kSurfelMaterialName = "GaussianSplatting/RVizSurfel";
 constexpr const char * kCompositeMaterialName = "GaussianSplatting/Composite";
 constexpr const char * kCompositeUpscaledMaterialName = "GaussianSplatting/CompositeUpscaled";
 constexpr const char * kDepthMaterialName = "GaussianSplatting/DepthOnly";
@@ -675,6 +676,11 @@ GaussianSplattingDisplay::~GaussianSplattingDisplay()
     projected_material_.reset();
   }
 
+  if (surfel_material_) {
+    Ogre::MaterialManager::getSingleton().remove(surfel_material_);
+    surfel_material_.reset();
+  }
+
   if (composite_material_) {
     Ogre::MaterialManager::getSingleton().remove(composite_material_);
     composite_material_.reset();
@@ -871,8 +877,12 @@ void GaussianSplattingDisplay::processMessage(GaussianSplats::ConstSharedPtr msg
 
   // Streaming sources (feed-forward models) emit a constant primitive count
   // because their output is pixel-aligned, so this reallocates only once.
-  if (count != splat_count_) {
-    allocateMesh(count);
+  const bool surfels = msg->type == GaussianSplats::TYPE_2DGS;
+  if (count != splat_count_ || surfels != surfels_) {
+    surfels_ = surfels;
+    if (!allocateMesh(count)) {
+      return;
+    }
   }
 
   // Held for as long as the harmonics are read out of it, which is until the
@@ -898,17 +908,24 @@ void GaussianSplattingDisplay::processMessage(GaussianSplats::ConstSharedPtr msg
 
 bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t & count)
 {
-  if (msg.type == GaussianSplats::TYPE_2DGS) {
-    setStatus(
-      rviz_common::properties::StatusProperty::Error, "Message",
-      "TYPE_2DGS is not rendered yet: 2D Gaussians need ray/disc intersection "
-      "rather than the EWA projection this display implements.");
-    return false;
-  }
-  if (msg.type != GaussianSplats::TYPE_3DGS) {
+  const bool surfels = msg.type == GaussianSplats::TYPE_2DGS;
+  if (!surfels && msg.type != GaussianSplats::TYPE_3DGS) {
     setStatus(
       rviz_common::properties::StatusProperty::Error, "Message",
       QString("Unknown primitive type %1.").arg(msg.type));
+    return false;
+  }
+  if (surfels && !surfelsSupported()) {
+    setStatus(
+      rviz_common::properties::StatusProperty::Error, "Message",
+      "TYPE_2DGS is drawn only with OpenGL 4.3 GPU preparation, which is not in "
+      "use; see the GPU preparation status.");
+    return false;
+  }
+  if (surfels && msg.rasterize_mode == GaussianSplats::RASTERIZE_MODE_ANTIALIASED) {
+    setStatus(
+      rviz_common::properties::StatusProperty::Error, "Message",
+      "TYPE_2DGS has no antialiased mode; it must use RASTERIZE_MODE_CLASSIC.");
     return false;
   }
 
@@ -932,7 +949,7 @@ bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t 
       return false;
     };
 
-  if (!expect("scales", msg.scales.size(), count * 3) ||
+  if (!expect("scales", msg.scales.size(), count * (surfels ? 2 : 3)) ||
     !expect("quats", msg.quats.size(), count * 4) ||
     !expect("opacities", msg.opacities.size(), count) ||
     !expect("sh_dc", msg.sh_dc.size(), count * 3))
@@ -984,8 +1001,13 @@ bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t 
 
   setStatus(
     rviz_common::properties::StatusProperty::Ok, "Message",
-    QString("%1 splats").arg(count));
+    QString(surfels ? "%1 discs" : "%1 splats").arg(count));
   return true;
+}
+
+bool GaussianSplattingDisplay::surfelsSupported() const
+{
+  return gpu_view_preparation_ && surfel_material_ && gpu_view_preparation_->supportsSurfels();
 }
 
 void GaussianSplattingDisplay::registerOgreResources()
@@ -1038,6 +1060,13 @@ void GaussianSplattingDisplay::registerOgreResources()
   if (projected) {
     projected_material_ = projected->clone(material_name_ + "_Projected", true, kResourceGroup);
     projected_material_->load();
+  }
+  // Only the OpenGL scripts define it, as only OpenGL 4.3 prepares discs.
+  const Ogre::MaterialPtr surfel = Ogre::MaterialManager::getSingleton().getByName(
+    kSurfelMaterialName, kResourceGroup);
+  if (surfel) {
+    surfel_material_ = surfel->clone(material_name_ + "_Surfel", true, kResourceGroup);
+    surfel_material_->load();
   }
   setStatus(rviz_common::properties::StatusProperty::Ok, "Material", "loaded");
 
@@ -1105,7 +1134,7 @@ void GaussianSplattingDisplay::clearMesh()
   }
 }
 
-void GaussianSplattingDisplay::allocateMesh(std::size_t count)
+bool GaussianSplattingDisplay::allocateMesh(std::size_t count)
 {
   clearMesh();
 
@@ -1114,7 +1143,8 @@ void GaussianSplattingDisplay::allocateMesh(std::size_t count)
   // GPU preparation writes each instance already projected, so its vertex
   // program only places the corners; the CPU path hands over an index and a
   // colour and leaves the projection to the vertex program, once per vertex.
-  gpu_projected_ = gpu_view_preparation_ != nullptr && projected_material_;
+  gpu_projected_ = gpu_view_preparation_ != nullptr &&
+    (surfels_ ? surfel_material_ : projected_material_);
 
   // GPU preparation reads only its own copy of the splats, so the CPU path's
   // arrays and the data texture its vertex program reads are left out.
@@ -1130,7 +1160,16 @@ void GaussianSplattingDisplay::allocateMesh(std::size_t count)
   vertex_data->vertexCount = kVerticesPerSplat;
 
   Ogre::VertexDeclaration * declaration = vertex_data->vertexDeclaration;
-  if (gpu_projected_) {
+  if (surfels_) {
+    // Five quadruples of floats; see gsplat_surfel.vert for what each holds.
+    for (std::uint16_t element = 0; element < 4; ++element) {
+      declaration->addElement(
+        0, element * 4 * sizeof(float), Ogre::VET_FLOAT4,
+        Ogre::VES_TEXTURE_COORDINATES, element);
+    }
+    declaration->addElement(
+      0, offsetof(ProjectedSurfel, colour), Ogre::VET_FLOAT4, Ogre::VES_DIFFUSE);
+  } else if (gpu_projected_) {
     declaration->addElement(
       0, offsetof(ProjectedInstance, centre), Ogre::VET_FLOAT4, Ogre::VES_TEXTURE_COORDINATES, 0);
     declaration->addElement(
@@ -1147,14 +1186,15 @@ void GaussianSplattingDisplay::allocateMesh(std::size_t count)
       0, offsetof(DrawInstance, colour), Ogre::VET_FLOAT3, Ogre::VES_DIFFUSE);
   }
   declaration->addElement(
-    1, 0, Ogre::VET_FLOAT2, Ogre::VES_TEXTURE_COORDINATES, 2);
+    1, 0, Ogre::VET_FLOAT2, Ogre::VES_TEXTURE_COORDINATES, surfels_ ? 4 : 2);
 
   auto & hbm = Ogre::HardwareBufferManager::getSingleton();
   const auto dynamic = Ogre::HardwareBuffer::HBU_DYNAMIC_WRITE_ONLY;
   const auto stat1c = Ogre::HardwareBuffer::HBU_STATIC_WRITE_ONLY;
 
-  instance_buffer_ = hbm.createVertexBuffer(
-    gpu_projected_ ? sizeof(ProjectedInstance) : sizeof(DrawInstance), count, dynamic);
+  const std::size_t instance_size = surfels_ ? sizeof(ProjectedSurfel) :
+    gpu_projected_ ? sizeof(ProjectedInstance) : sizeof(DrawInstance);
+  instance_buffer_ = hbm.createVertexBuffer(instance_size, count, dynamic);
   instance_buffer_->setIsInstanceData(true);
   instance_buffer_->setInstanceDataStepRate(1);
   vertex_data->vertexBufferBinding->setBinding(0, instance_buffer_);
@@ -1184,15 +1224,27 @@ void GaussianSplattingDisplay::allocateMesh(std::size_t count)
 
   renderable_ = std::make_unique<GaussianSplatRenderable>(mesh_name_);
   renderable_->setGeometry(vertex_data, index_data, count);
-  renderable_->setMaterial(gpu_projected_ ? projected_material_ : material_);
+  renderable_->setMaterial(
+    surfels_ ? surfel_material_ : gpu_projected_ ? projected_material_ : material_);
   renderable_->setBoundingBox(Ogre::AxisAlignedBox::BOX_INFINITE);
   renderable_->setVisible(!splat_texture_);
   renderable_->setRenderQueueGroup(kSplatRenderQueue);
   splat_node_->attachObject(renderable_.get());
 
-  if (gpu_projected_ && !gpu_view_preparation_->configure(
-      count, kIndicesPerSplat, instance_buffer_, renderable_.get()))
+  if (gpu_projected_ && (!gpu_view_preparation_->setSurfels(surfels_) ||
+    !gpu_view_preparation_->configure(
+      count, kIndicesPerSplat, instance_buffer_, renderable_.get())))
   {
+    if (surfels_) {
+      // There is no CPU path for discs to fall back to.
+      setStatus(
+        rviz_common::properties::StatusProperty::Error, "Message",
+        QString::fromStdString(
+          "TYPE_2DGS: GPU preparation could not be configured: " +
+          gpu_view_preparation_->error()));
+      clearMesh();
+      return false;
+    }
     setStatus(
       rviz_common::properties::StatusProperty::Warn, "GPU preparation",
       QString::fromStdString(gpu_view_preparation_->error() + "; using CPU fallback"));
@@ -1202,8 +1254,9 @@ void GaussianSplattingDisplay::allocateMesh(std::size_t count)
       gpu_view_preparation_->error().c_str());
     // Built for projected instances, which only GPU preparation writes.
     gpu_view_preparation_.reset();
-    allocateMesh(count);
+    return allocateMesh(count);
   }
+  return true;
 }
 
 void GaussianSplattingDisplay::createSplatDataTexture(std::size_t count)
@@ -1286,7 +1339,14 @@ void GaussianSplattingDisplay::uploadSplats(const GaussianSplats & msg, std::siz
         SplatRecord & record = records_[i];
         std::copy_n(&msg.means[i * 3], 3, record.position);
         record.opacity = clamp(msg.opacities[i], 0.0f, 1.0f);
-        std::copy_n(&msg.scales[i * 3], 3, record.scale);
+        if (surfels_) {
+          // A disc's two scales, and none along its normal.
+          record.scale[0] = msg.scales[i * 2];
+          record.scale[1] = msg.scales[i * 2 + 1];
+          record.scale[2] = 0.0f;
+        } else {
+          std::copy_n(&msg.scales[i * 3], 3, record.scale);
+        }
         std::copy_n(&msg.quats[i * 4], 4, record.quat);
         record.pad0 = 0.0f;
       }
@@ -1489,6 +1549,9 @@ void GaussianSplattingDisplay::sortIndexBuffer()
   ProjectionParameters projection{};
   if (gpu_projected_) {
     projection = makeProjectionParameters(camera, sigma_radius);
+  }
+  if (surfels_) {
+    applySurfelShaderParams(projection, camera->getProjectionType() == Ogre::PT_PERSPECTIVE);
   }
   const bool projection_changed = gpu_projected_ &&
     std::memcmp(&projection, &last_projection_, sizeof(projection)) != 0;
@@ -1789,7 +1852,25 @@ ProjectionParameters GaussianSplattingDisplay::makeProjectionParameters(
   // Like Minimum Screen Radius, only while culling.
   projection.min_contribution =
     culling_property_->getBool() ? min_contribution_property_->getFloat() : 0.0f;
+  projection.near_clip = static_cast<float>(camera->getNearClipDistance());
   return projection;
+}
+
+void GaussianSplattingDisplay::applySurfelShaderParams(
+  const ProjectionParameters & projection, bool perspective)
+{
+  if (!surfel_material_) {
+    return;
+  }
+  Ogre::Pass * pass = surfel_material_->getTechnique(0)->getPass(0);
+  if (!pass->hasFragmentProgram()) {
+    return;
+  }
+  // T_w gives the view depth of a disc point only under perspective, so an
+  // orthographic camera skips the per-pixel near test.
+  const Ogre::GpuProgramParametersSharedPtr params = pass->getFragmentProgramParameters();
+  params->setNamedConstant("eps2d", eps2d_);
+  params->setNamedConstant("near_depth", perspective ? projection.near_clip : -1e30f);
 }
 
 void GaussianSplattingDisplay::fallBackToCpuPreparation()

@@ -263,7 +263,8 @@ OpenGlViewPreparationCore::OpenGlViewPreparationCore(
     "GSPLAT_STAGE_RADIX_SCAN_OFFSETS", "GSPLAT_STAGE_RADIX_SCAN_BASES",
     "GSPLAT_STAGE_RADIX_SCATTER", "GSPLAT_STAGE_SHADE_SLOTS", "GSPLAT_STAGE_FINISH_ORDER",
     "GSPLAT_STAGE_PUBLISH", "GSPLAT_STAGE_REPROJECT_GATHER", "GSPLAT_STAGE_CLEAR_TAIL",
-    "GSPLAT_STAGE_RECOLOUR_ORDER"};
+    "GSPLAT_STAGE_RECOLOUR_ORDER", "GSPLAT_STAGE_REPROJECT_SURFELS",
+    "GSPLAT_STAGE_CLEAR_SURFELS"};
   static_assert(
     sizeof(stages) / sizeof(stages[0]) == std::tuple_size<decltype(programs_)>::value,
     "a program per stage");
@@ -312,7 +313,8 @@ void OpenGlViewPreparationCore::setProfiling(bool enabled)
   timings_ = Timings{};
 }
 
-bool OpenGlViewPreparationCore::configure(std::uint32_t count, std::uint32_t index_count)
+bool OpenGlViewPreparationCore::configure(
+  std::uint32_t count, std::uint32_t index_count, bool surfels)
 {
   clear();
   if (!ready()) {
@@ -325,12 +327,16 @@ bool OpenGlViewPreparationCore::configure(std::uint32_t count, std::uint32_t ind
 
   count_ = count;
   index_count_ = index_count;
+  surfels_ = surfels;
   tile_count_ = (count_ + kElementsPerTile - 1u) / kElementsPerTile;
   const std::size_t pair_bytes = std::size_t(count) * sizeof(std::uint32_t) * 2u;
   const std::size_t survivor_bytes = std::size_t(count) * sizeof(DrawnSplat);
   const std::size_t tile_bytes = static_cast<std::size_t>(tile_count_) * sizeof(std::uint32_t);
   const std::size_t table_bytes = tile_bytes * kRadix;
-  for (std::size_t bytes : {pair_bytes, survivor_bytes, table_bytes}) {
+  // The instance buffer is the caller's, but bound as a storage block here.
+  const std::size_t instance_bytes =
+    std::size_t(count) * (surfels ? sizeof(ProjectedSurfel) : sizeof(ProjectedInstance));
+  for (std::size_t bytes : {pair_bytes, survivor_bytes, table_bytes, instance_bytes}) {
     if (!fitsStorageBlock(bytes)) {
       error_ = "scene requires an SSBO larger than GL_MAX_SHADER_STORAGE_BLOCK_SIZE";
       clear();
@@ -426,6 +432,7 @@ void OpenGlViewPreparationCore::clear()
   count_ = 0u;
   tile_count_ = 0u;
   index_count_ = 0u;
+  surfels_ = false;
   scratch_bytes_ = 0u;
   readback_cursor_ = 0u;
   last_visible_ = -1;
@@ -692,14 +699,14 @@ bool OpenGlViewPreparationCore::prepare(
   glDispatchCompute(1, 1, 1);
   glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 
-  use(programs_[11]);
+  use(programs_[surfels_ ? 14 : 11]);
   bind(0, drawn_); bind(1, colours_); bind(4, drawn.state); bind(5, instances);
   bind(6, projection_parameters_);
   uniform("refreshed", refreshed ? 1u : 0u);
   dispatchIndirect(drawn.gather_dispatch);
   if (clear_tail) {
     storageBarrier();
-    use(programs_[12]);
+    use(programs_[surfels_ ? 15 : 12]);
     bind(0, instance_state_); bind(1, instances);
     dispatchIndirect(clear_dispatch_);
   }

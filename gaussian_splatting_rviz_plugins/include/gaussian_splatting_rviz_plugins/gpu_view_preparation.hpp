@@ -20,7 +20,8 @@ namespace gaussian_splatting_rviz_plugins
 
 // Renderer-neutral contract for preparing one camera view entirely on the
 // GPU. Metal, OpenGL compute and a future CUDA/OpenGL interop implementation
-// all produce the same ProjectedInstance stream and indirect draw arguments.
+// all produce the same ProjectedInstance stream and indirect draw arguments;
+// OpenGL compute can produce a ProjectedSurfel stream instead.
 class GpuViewPreparation
 {
 public:
@@ -35,6 +36,12 @@ public:
   virtual ~GpuViewPreparation() = default;
 
   virtual const char * backendName() const = 0;
+
+  // Selects what the next configure() prepares: ProjectedInstance for 3D
+  // Gaussians, or ProjectedSurfel for 2D discs (TYPE_2DGS), where
+  // supportsSurfels(). Returns false, changing nothing, where it does not.
+  virtual bool supportsSurfels() const {return false;}
+  virtual bool setSurfels(bool surfels) {return !surfels;}
 
   virtual bool configure(
     std::size_t count, std::uint32_t index_count,

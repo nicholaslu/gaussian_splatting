@@ -7,7 +7,8 @@
 // visible count, the draw arguments, every entry of the depth order including
 // ties, every colour, and every projected quad within float rounding. It also
 // checks what only the OpenGL path does: that instance slots past the visible
-// count are empty, for a renderer that draws every instance.
+// count are empty, for a renderer that draws every instance. 2D Gaussian
+// splats run the same cases that matter to them against projectSurfel().
 //
 // Where the order does not match, it says how: whether the GPU sorted its own
 // keys correctly, how many ulp its keys are from the CPU's, and how far any
@@ -45,9 +46,13 @@ using namespace gaussian_splatting_rviz_plugins::verification;
 using gaussian_splatting_rviz_plugins::DrawnSplat;
 using gaussian_splatting_rviz_plugins::OpenGlViewPreparationCore;
 using gaussian_splatting_rviz_plugins::ProjectedInstance;
+using gaussian_splatting_rviz_plugins::ProjectedSurfel;
 using gaussian_splatting_rviz_plugins::ProjectionParameters;
 using gaussian_splatting_rviz_plugins::ViewParameters;
+using gaussian_splatting_rviz_plugins::kViewCulling;
+using gaussian_splatting_rviz_plugins::kViewPerspective;
 using gaussian_splatting_rviz_plugins::projectSplat;
+using gaussian_splatting_rviz_plugins::projectSurfel;
 
 // An OpenGL 4.3 context with no surface, on the first EGL device if the driver
 // offers devices and on the default display otherwise.
@@ -112,21 +117,26 @@ struct Context
 {
   OpenGlViewPreparationCore * core = nullptr;
   GLuint instances = 0u;
+  // Whether the core projects 2D Gaussian splats into ProjectedSurfel.
+  bool surfels = false;
 };
 
-bool load(Context & context, const Scene & scene)
+bool load(Context & context, const Scene & scene, bool surfels = false)
 {
-  if (context.core->count() != scene.count) {
-    if (!context.core->configure(scene.count, kIndexCount)) {
+  if (context.core->count() != scene.count || context.surfels != surfels) {
+    if (!context.core->configure(scene.count, kIndexCount, surfels)) {
       return false;
     }
+    context.surfels = surfels;
     if (context.instances) {
       glDeleteBuffers(1, &context.instances);
     }
     glGenBuffers(1, &context.instances);
     glBindBuffer(GL_ARRAY_BUFFER, context.instances);
     glBufferData(
-      GL_ARRAY_BUFFER, GLsizeiptr(std::size_t(scene.count) * sizeof(ProjectedInstance)),
+      GL_ARRAY_BUFFER, GLsizeiptr(
+        std::size_t(scene.count) *
+        (surfels ? sizeof(ProjectedSurfel) : sizeof(ProjectedInstance))),
       nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
   }
@@ -188,7 +198,11 @@ bool verify(
     readBuffer<DrawIndexedArguments>(context.core->drawArgumentsBuffer(), 1)[0];
   const auto order = readBuffer<DrawnSplat>(
     context.core->drawnBuffer(), std::size_t(std::min(state.visible, scene.count)));
-  const auto drawn = readBuffer<ProjectedInstance>(context.instances, scene.count);
+  const bool surfels = context.surfels;
+  const auto drawn = surfels ? std::vector<ProjectedInstance>() :
+    readBuffer<ProjectedInstance>(context.instances, scene.count);
+  const auto discs = surfels ? readBuffer<ProjectedSurfel>(context.instances, scene.count) :
+    std::vector<ProjectedSurfel>();
 
   std::vector<std::size_t> rank(scene.count, std::numeric_limits<std::size_t>::max());
   for (std::size_t i = 0; i < reference.order.size(); ++i) {
@@ -238,6 +252,35 @@ bool verify(
     } else {
       std::memcpy(colour, &reference.colours[std::size_t(splat) * 3], sizeof(colour));
     }
+    if (surfels) {
+      ProjectedSurfel expected;
+      culled += !projectSurfel(projection, scene.records[splat], colour, expected);
+      const double difference = surfelDifference(discs[i], expected, projection);
+      if (!std::isfinite(difference)) {
+        ++nonfinite;
+      } else {
+        worst_quad = std::max(worst_quad, difference);
+        if (difference > 1.0) {
+          ++quad_bad;
+          if (first_quad_bad < 0) {
+            first_quad_bad = long(i);
+            first_quad_splat = splat;
+          }
+        }
+      }
+      for (int c = 0; c < 3; ++c) {
+        const float got = discs[i].colour[c];
+        if (!std::isfinite(got)) {
+          ++nonfinite;
+          continue;
+        }
+        const double colour_difference =
+          std::fabs(static_cast<double>(got) - expected.colour[c]);
+        worst = std::max(worst, colour_difference);
+        colour_bad += colour_difference > 1e-4;
+      }
+      continue;
+    }
     if (nearContributionThreshold(projection, scene.records[splat], colour)) {
       ++borderline;
       continue;
@@ -270,7 +313,7 @@ bool verify(
     }
   }
   for (std::size_t i = state.visible; i < scene.count; ++i) {
-    tail_bad += !emptyInstance(drawn[i]);
+    tail_bad += surfels ? !emptySurfel(discs[i]) : !emptyInstance(drawn[i]);
   }
 
   const bool pass = state.visible == reference.order.size() &&
@@ -284,7 +327,12 @@ bool verify(
     name, scene.count, reference.order.size(), state.visible, arguments.instance_count,
     order_bad, key_bad, worst, colour_bad, worst_quad, quad_bad, nonfinite, tail_bad, gpu_ms,
     pass ? "PASS" : "FAIL");
-  if (projection.min_contribution > 0.0f) {
+  if (surfels) {
+    std::printf(
+      "  discs drawn nothing by projectSurfel(): %zu; alpha samples skipped as "
+      "ill-conditioned: %zu\n", culled, illConditionedSamples());
+    illConditionedSamples() = 0;
+  } else if (projection.min_contribution > 0.0f) {
     std::printf("  below the minimum contribution: %zu, at it: %zu\n", culled, borderline);
   }
   if (order_bad || key_bad || sort_bad) {
@@ -293,7 +341,15 @@ bool verify(
       "largest move %zu places, first order mismatch at %ld\n",
       sort_bad, max_key_ulp, max_shift, first_bad);
   }
-  if (first_quad_bad >= 0) {
+  if (first_quad_bad >= 0 && surfels) {
+    ProjectedSurfel expected;
+    projectSurfel(
+      projection, scene.records[first_quad_splat],
+      &reference.colours[std::size_t(first_quad_splat) * 3], expected);
+    std::printf("  first disc mismatch at %ld, splat %u:\n", first_quad_bad, first_quad_splat);
+    printSurfel("gpu", discs[std::size_t(first_quad_bad)]);
+    printSurfel("cpu", expected);
+  } else if (first_quad_bad >= 0) {
     ProjectedInstance expected;
     projectSplat(
       projection, scene.records[first_quad_splat],
@@ -529,6 +585,62 @@ int main(int argc, char ** argv)
     }
     if (!quick && c.count == kGardenCount) {
       timeStages(context, view, projection);
+    }
+  }
+
+  // 2D Gaussian splats: the same preparation, projected as discs. The order
+  // and the colours are the 3D path's; what is new is the projection, checked
+  // with the tail cleared, from an old order while the next is built, and
+  // with refreshed colours.
+  {
+    Scene scene = makeSurfelScene(200000, 15, Layout::kRandom);
+    const ProjectionParameters projection = makeSurfelProjection();
+    const std::uint32_t both = kViewCulling | kViewPerspective;
+    if (!load(context, scene, true)) {
+      std::printf("2DGS FAIL: %s\n", core.error().c_str());
+      ++failures;
+    } else {
+      const ViewParameters view = makeView(scene, both, 100, 0.1f, 0.2f, 1.0f);
+      failures += !verify("2DGS random, degree 3", context, scene, view, projection);
+      failures += !verify(
+        "  2DGS narrower view", context, scene,
+        makeView(scene, both, 100, 0.1f, 0.2f, 1.0f, 1.0f), projection);
+      ProjectionParameters moved = projection;
+      moved.viewport_size[0] = 1600.0f;
+      moved.viewport_size[1] = 900.0f;
+      moved.viewport_size[2] = 1.0f / 1600.0f;
+      moved.viewport_size[3] = 1.0f / 900.0f;
+      moved.fovy = 0.8f;
+      moved.near_clip = 0.3f;
+      ViewParameters to = makeView(scene, both, 100, 0.4f, 0.2f, 1.0f, 2.0f);
+      to.local_camera[0] = 0.6f;
+      to.local_camera[1] = -0.4f;
+      to.local_camera[2] = 0.3f;
+      failures += verifyIncremental(context, scene, view, to, moved);
+      ProjectionParameters unfiltered = projection;
+      unfiltered.eps2d = 0.0f;
+      failures += !verify("  2DGS without the filter", context, scene, view, unfiltered);
+    }
+    Scene unculled = makeSurfelScene(150000, 3, Layout::kRandom);
+    if (!load(context, unculled, true)) {
+      std::printf("2DGS culling off FAIL: %s\n", core.error().c_str());
+      ++failures;
+    } else {
+      failures += !verify(
+        "2DGS culling off, degree 1", context, unculled,
+        makeView(unculled, 0, 100, 0.1f, 0.2f, 1.0f), projection);
+    }
+    if (!quick) {
+      // The size of the trained 2DGS Garden scene.
+      Scene garden = makeSurfelScene(2500261, 15, Layout::kRandom);
+      const ViewParameters view = makeView(garden, both, 100, 0.1f, 0.2f, 1.0f);
+      if (!load(context, garden, true)) {
+        std::printf("2DGS garden-sized FAIL: %s\n", core.error().c_str());
+        ++failures;
+      } else {
+        failures += !verify("2DGS garden-sized, degree 3", context, garden, view, projection);
+        timeStages(context, view, projection);
+      }
     }
   }
 

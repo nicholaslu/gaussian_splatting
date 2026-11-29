@@ -134,7 +134,8 @@ int main(int argc, char ** argv)
   q.viewport_size[1] = static_cast<float>(height);
   q.eps2d = eps2d;
   q.sigma_radius = 1e9f;   // bounded by the alpha cutoff alone
-  const float near_distance = 0.2f;  // the reference's fixed near plane
+  q.near_clip = 0.2f;      // the reference's fixed near plane
+  const float near_distance = q.near_clip;
 
   const int tiles_x = (width + 15) / 16;
   const int tiles_y = (height + 15) / 16;
@@ -150,7 +151,7 @@ int main(int argc, char ** argv)
     record.quat[2] = disc.quat[3];
     record.quat[3] = disc.quat[0];
     Drawn d{};
-    if (!gs::projectSurfel(q, record, disc.rgb, near_distance, d.surfel)) {
+    if (!gs::projectSurfel(q, record, disc.rgb, d.surfel)) {
       continue;
     }
     d.view_depth = -(q.worldview_rows[8] * disc.mean[0] + q.worldview_rows[9] * disc.mean[1] +

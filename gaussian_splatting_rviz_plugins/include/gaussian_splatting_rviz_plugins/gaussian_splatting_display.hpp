@@ -77,7 +77,7 @@ private:
   // Allocates the mesh and its buffers for the given primitive count. Only
   // called when the count changes; a stream of equally sized messages reuses
   // the existing buffers via uploadSplats().
-  void allocateMesh(std::size_t count);
+  bool allocateMesh(std::size_t count);
   void uploadSplats(const GaussianSplats & msg, std::size_t count);
 
   // The per-splat record lives in a texture the vertex shader reads by index,
@@ -103,6 +103,8 @@ private:
   // What the vertex program used to receive as auto parameters, for the
   // viewport that rasterises the splats.
   ProjectionParameters makeProjectionParameters(Ogre::Camera * camera, float sigma_radius);
+  bool surfelsSupported() const;
+  void applySurfelShaderParams(const ProjectionParameters & projection, bool perspective);
   // Rebuilds the mesh in the CPU path's format and prepares it there, for when
   // GPU preparation fails with projected instances already allocated.
   void fallBackToCpuPreparation();
@@ -126,6 +128,8 @@ private:
   Ogre::MaterialPtr material_;
   // Draws instances GPU preparation has already projected; see allocateMesh().
   Ogre::MaterialPtr projected_material_;
+  // Draws 2D discs (TYPE_2DGS) GPU preparation has projected as ProjectedSurfel.
+  Ogre::MaterialPtr surfel_material_;
   Ogre::HardwareVertexBufferSharedPtr instance_buffer_;
 
   Ogre::TexturePtr splat_texture_;
@@ -228,6 +232,9 @@ private:
   bool order_exact_ = false;
   // The mesh holds ProjectedInstance records rather than DrawInstance ones.
   bool gpu_projected_ = false;
+  // The splats are 2D discs, and the mesh holds ProjectedSurfel records. Only
+  // GPU preparation draws them.
+  bool surfels_ = false;
   ProjectionParameters last_projection_{};
   bool sort_dirty_ = true;
   std::string mesh_name_;

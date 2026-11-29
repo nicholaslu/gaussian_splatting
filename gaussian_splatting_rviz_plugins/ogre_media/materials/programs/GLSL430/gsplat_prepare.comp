@@ -57,7 +57,7 @@ struct ProjectionParameters
   float antialiased;
   float sigma_radius;
   float min_contribution;
-  float pad0;
+  float near_clip;
   float pad1;
   float pad2;
 };
@@ -77,6 +77,24 @@ struct ProjectedInstance
   vec4 axes;
   vec4 colour;
 };
+
+// ProjectedSurfel in splat_view.hpp, packed in vec4s so that std430 lays it
+// out as the C++ struct: the rows T_u, T_v and T_w; the filter centre; the
+// box's corners and the centre's depth; colour and opacity.
+struct ProjectedSurfel
+{
+  vec4 tu_tvx;
+  vec4 tvyz_twxy;
+  vec4 twz_filter_boxminx;
+  vec4 boxminy_boxmax_depth;
+  vec4 colour;
+};
+
+// A disc that draws nothing: an empty box outside the clip volume.
+ProjectedSurfel emptySurfel()
+{
+  return ProjectedSurfel(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0, 0.0, 0.0, 2.0), vec4(0.0));
+}
 
 // One survivor as the draw needs it; see DrawnSplat in splat_view.hpp.
 struct DrawnSplat
@@ -894,6 +912,123 @@ void main()
   instances[slot].centre_radius = vec4(0.0, 0.0, 2.0, 0.0);
   instances[slot].axes = vec4(0.0);
   instances[slot].colour = vec4(0.0);
+}
+
+#elif defined(GSPLAT_STAGE_REPROJECT_SURFELS)
+// REPROJECT_GATHER for 2D Gaussian splats: each survivor projected as a disc,
+// by projectSurfel() in splat_view.hpp.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Drawn {DrawnSplat drawn[];};
+layout(std430, binding = 1) readonly buffer Colours {vec4 colours[];};
+layout(std430, binding = 4) readonly buffer State {PreparationState state;};
+layout(std430, binding = 5) writeonly buffer Instances {ProjectedSurfel instances[];};
+layout(std430, binding = 6) readonly buffer ProjectionBlock {ProjectionParameters q;};
+uniform uint refreshed;
+
+// surfelConic() in splat_view.hpp: the box of the disc's ellipse out to
+// `cutoff` standard deviations, bounded only where the returned d is negative.
+float surfelConic(
+  vec3 tu, vec3 tv, vec3 tw, float cutoff, out vec2 centre, out vec2 half_extent)
+{
+  centre = vec2(0.0);
+  half_extent = vec2(0.0);
+  float kk = cutoff * cutoff;
+  float d = kk * tw.x * tw.x + kk * tw.y * tw.y - tw.z * tw.z;
+  if (d == 0.0) {
+    return d;
+  }
+  vec3 f = vec3(kk / d, kk / d, -1.0 / d);
+  centre = vec2(dot(f, tu * tw), dot(f, tv * tw));
+  vec2 h = centre * centre - vec2(dot(f, tu * tu), dot(f, tv * tv));
+  half_extent = sqrt(max(h, vec2(1e-4)));
+  return d;
+}
+
+ProjectedSurfel projectSurfel(SplatRecord splat, vec3 colour)
+{
+  const float alpha_cutoff = 1.0 / 255.0;
+  float alpha = splat.position_opacity.w;
+  if (alpha < alpha_cutoff) {
+    return emptySurfel();
+  }
+  vec4 homogeneous = vec4(splat.position_opacity.xyz, 1.0);
+  float view_depth = -dot(q.worldview_rows[2], homogeneous);
+  float clip_w = dot(q.worldviewproj_rows[3], homogeneous);
+  if (view_depth <= q.near_clip || clip_w <= 0.0) {
+    return emptySurfel();
+  }
+
+  float x = splat.quat.x, y = splat.quat.y, z = splat.quat.z, w = splat.quat.w;
+  vec3 axis_u = splat.scale_pad.x *
+    vec3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y));
+  vec3 axis_v = splat.scale_pad.y *
+    vec3(2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x));
+
+  // World to homogeneous pixels, pixel centres on integers.
+  vec2 size = q.viewport_size.xy;
+  vec4 pixel_x = 0.5 * size.x * q.worldviewproj_rows[0] +
+    (0.5 * size.x - 0.5) * q.worldviewproj_rows[3];
+  vec4 pixel_y = 0.5 * size.y * q.worldviewproj_rows[1] +
+    (0.5 * size.y - 0.5) * q.worldviewproj_rows[3];
+  vec4 pixel_w = q.worldviewproj_rows[3];
+  vec3 tu = vec3(dot(pixel_x.xyz, axis_u), dot(pixel_x.xyz, axis_v), dot(pixel_x, homogeneous));
+  vec3 tv = vec3(dot(pixel_y.xyz, axis_u), dot(pixel_y.xyz, axis_v), dot(pixel_y, homogeneous));
+  vec3 tw = vec3(dot(pixel_w.xyz, axis_u), dot(pixel_w.xyz, axis_v), dot(pixel_w, homogeneous));
+
+  vec2 filter_centre;
+  vec2 reference_extent;
+  if (surfelConic(tu, tv, tw, 3.0, filter_centre, reference_extent) == 0.0) {
+    return emptySurfel();
+  }
+  float radius = min(q.sigma_radius, sqrt(2.0 * log(alpha / alpha_cutoff)));
+  vec2 centre;
+  vec2 half_extent;
+  vec2 box_min = vec2(-0.5);
+  vec2 box_max = size - 0.5;
+  if (surfelConic(tu, tv, tw, radius, centre, half_extent) < 0.0) {
+    box_min = centre - half_extent;
+    box_max = centre + half_extent;
+  }
+  if (q.eps2d > 0.0) {
+    float filter_radius = radius * sqrt(q.eps2d);
+    box_min = min(box_min, filter_centre - filter_radius);
+    box_max = max(box_max, filter_centre + filter_radius);
+  }
+  float depth = dot(q.worldviewproj_rows[2], homogeneous) / clip_w;
+  return ProjectedSurfel(
+    vec4(tu, tv.x), vec4(tv.yz, tw.xy), vec4(tw.z, filter_centre, box_min.x),
+    vec4(box_min.y, box_max, depth), vec4(colour, alpha));
+}
+
+void main()
+{
+  uint output_index = gl_GlobalInvocationID.x;
+  if (output_index >= state.visible) {
+    return;
+  }
+  DrawnSplat d = drawn[output_index];
+  SplatRecord splat = SplatRecord(d.position_opacity, vec4(d.scale_red.xyz, 0.0), d.quat);
+  vec3 colour = refreshed != 0u ? colours[output_index].xyz : vec3(d.scale_red.w, d.green_blue);
+  instances[output_index] = projectSurfel(splat, colour);
+}
+
+#elif defined(GSPLAT_STAGE_CLEAR_SURFELS)
+// CLEAR_TAIL for 2D Gaussian splats.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer InstanceState {
+  uint instances_visible;
+  uint instances_written;
+  uint instances_clear_end;
+};
+layout(std430, binding = 1) writeonly buffer Instances {ProjectedSurfel instances[];};
+
+void main()
+{
+  uint slot = instances_visible + gl_GlobalInvocationID.x;
+  if (slot >= instances_clear_end) {
+    return;
+  }
+  instances[slot] = emptySurfel();
 }
 
 #else

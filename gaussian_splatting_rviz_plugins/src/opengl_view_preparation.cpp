@@ -93,6 +93,17 @@ public:
     return kOgreIndirectDraw ? "OpenGL 4.3" : "OpenGL 4.3 (every instance drawn)";
   }
 
+  bool supportsSurfels() const override
+  {
+    return true;
+  }
+
+  bool setSurfels(bool surfels) override
+  {
+    surfels_ = surfels;
+    return true;
+  }
+
   bool configure(
     std::size_t count, std::uint32_t index_count,
     const Ogre::HardwareVertexBufferSharedPtr & instance_buffer,
@@ -110,7 +121,7 @@ public:
         "buffer and a renderable";
       return false;
     }
-    if (!core_->configure(static_cast<std::uint32_t>(count), index_count)) {
+    if (!core_->configure(static_cast<std::uint32_t>(count), index_count, surfels_)) {
       error_ = core_->error();
       return false;
     }
@@ -233,6 +244,7 @@ private:
   Ogre::HardwareVertexBufferSharedPtr indirect_buffer_;
   GLuint instance_gl_ = 0u;
   GLuint indirect_gl_ = 0u;
+  bool surfels_ = false;
   std::string error_;
 };
 

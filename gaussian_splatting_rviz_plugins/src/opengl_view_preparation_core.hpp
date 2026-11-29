@@ -85,8 +85,11 @@ public:
   bool subgroupBallot() const {return subgroup_ballot_;}
 
   // Sizes the scratch buffers for `count` splats, drawn with `index_count`
-  // indices each. Drops any scene data and both orders.
-  bool configure(std::uint32_t count, std::uint32_t index_count);
+  // indices each, and projected as 2D Gaussian splats into ProjectedSurfel
+  // instances with `surfels`, or else as 3D ones into ProjectedInstance. Drops
+  // any scene data and both orders.
+  bool configure(std::uint32_t count, std::uint32_t index_count, bool surfels = false);
+  bool surfels() const {return surfels_;}
   void clear();
 
   // Copies scene data in. Both orders are dropped, since their colours came
@@ -99,7 +102,7 @@ public:
   // One preparation with an order built for `parameters` now: the same draw
   // stream as the CPU path gives for that view. The draw stream goes to
   // `instances`, a buffer of at least the configured count of
-  // ProjectedInstance; the indexed indirect draw arguments to
+  // ProjectedInstance, or of ProjectedSurfel for 2D splats; the indexed indirect draw arguments to
   // `draw_arguments`, or to drawArgumentsBuffer() when that is 0. With
   // `clear_tail`, instance slots past the visible count that an earlier
   // preparation filled are emptied, for a renderer that draws every instance.
@@ -187,8 +190,8 @@ private:
   std::string error_;
   // keys, compact count, compact scan, compact scatter, radix histogram,
   // offsets, bases, scatter, shade, finish, publish, reproject, clear tail,
-  // recolour
-  std::array<GLuint, 14> programs_{};
+  // recolour, and reproject and clear tail for 2D Gaussian splats
+  std::array<GLuint, 16> programs_{};
   bool profiling_ = false;
   bool subgroup_ballot_ = false;
   // Stage boundaries 0-4, then three within culling and four per radix pass.
@@ -198,6 +201,7 @@ private:
   GLint64 max_storage_block_bytes_ = 0;
 
   std::uint32_t count_ = 0u;
+  bool surfels_ = false;
   std::uint32_t tile_count_ = 0u;
   std::uint32_t index_count_ = 0u;
   std::size_t scratch_bytes_ = 0u;

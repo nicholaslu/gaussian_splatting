@@ -73,7 +73,8 @@ struct ProjectionParameters
   float antialiased;
   float sigma_radius;
   float min_contribution;
-  float pad[3];
+  float near_clip;
+  float pad[2];
 };
 
 struct ProjectedInstance
