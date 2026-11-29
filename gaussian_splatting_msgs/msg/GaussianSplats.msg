@@ -23,14 +23,22 @@ uint8 type
 # Rasterization mode constants. This describes how the stored opacities were
 # produced and is therefore a property of the data, not a viewer preference.
 # Data from Mip-Splatting should be converted from its save_fused_ply() export.
+# TYPE_2DGS has no antialiased mode and must use RASTERIZE_MODE_CLASSIC.
 uint8 RASTERIZE_MODE_CLASSIC=0      # Screen-space dilation only
 uint8 RASTERIZE_MODE_ANTIALIASED=1  # Dilation with opacity compensation,
                                     # rho = sqrt(det(S) / det(S + eps2d*I))
 
 uint8 rasterize_mode
 
-# Screen-space low-pass filter in px^2, added to the diagonal of the projected
-# 2D covariance. 0.3 is the value used by the reference rasterizer.
+# Variance in px^2 of the screen-space low-pass filter the data was trained
+# with.
+#   TYPE_3DGS: added to the diagonal of the projected 2D covariance. The
+#     reference rasterizer uses 0.3.
+#   TYPE_2DGS: the variance of a screen-space Gaussian whose value is combined
+#     with the disc's by taking the larger of the two, which keeps edge-on and
+#     sub-pixel discs about a pixel wide. The reference rasterizer uses 0.5
+#     (FilterInvSquare = 2); the default below is the 3DGS value, so 2DGS data
+#     has to set it.
 float32 eps2d 0.3
 
 # Degree of the spherical harmonics, giving K = (sh_degree+1)^2 coefficients per
@@ -50,8 +58,8 @@ uint8 sh_degree
 float32[] means
 
 # Linear standard deviations in meters. Column i of the rotation matrix built
-# from quats is scaled by scales[i]. TYPE_2DGS stores two of them; the normal of
-# the disc is column 2 of that rotation matrix.
+# from quats is scaled by scales[i]. TYPE_2DGS stores two of them, the disc's
+# tangent axes being columns 0 and 1; its normal is column 2.
 float32[] scales
 
 # Normalized orientation quaternions, in ROS component order (x, y, z, w).
