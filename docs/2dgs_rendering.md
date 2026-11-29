@@ -9,7 +9,8 @@ Status:
 - The display draws discs on every path: OpenGL 4.3 and Metal GPU
   preparation project them as the CPU reference does, and the CPU fallback
   projects them with the CPU reference itself.
-- Minimum Contribution does not apply to discs yet.
+- Minimum Contribution applies to discs, on every path (see "How it fits
+  this display").
 
 This specifies how the display will draw 2D Gaussian splats (2DGS, Huang et
 al., SIGGRAPH 2024) so that they match the reference renderer. It was written
@@ -168,6 +169,17 @@ filter possible.
 This draws every pixel the reference could, and none where alpha is below
 the cutoff. It is the same rule the 3DGS path uses.
 
+**Minimum Contribution.** A disc is left out when its opacity integrated
+over its footprint, in fully opaque pixels, is below Minimum Contribution, as
+a 3D splat is. Linearised at the disc's centre, its own Gaussian integrates
+to `alpha 2 pi |det J|`, `J` being the Jacobian from `(u, v)` to pixels
+there, and the filter's to `alpha 2 pi eps2d`. The display takes the larger,
+so a disc seen edge-on keeps the filter's share rather than counting as
+nothing. `surfelContribution()` in `splat_view.hpp` is the reference.
+On Garden 2DGS on Shannon's RTX 4090, 0.25 leaves no visible holes but gains
+nothing either: about 950 fps still and 670 to 730 orbiting, with or without
+it, since blending is not what limits that scene there.
+
 **Backends:**
 
 1. A CPU reference in `splat_view.hpp`.
@@ -240,12 +252,12 @@ cuts them off at tile edges.
 Its 2DGS scenes are random discs plus six special discs: one seen edge-on,
 one nearly edge-on, two smaller than a pixel, one face-on close up, and one
 crossing the plane through the camera. They run full, with a narrower view,
-incrementally, with Colour Refresh, without the filter and without culling.
+incrementally, with Colour Refresh, without the filter, with Minimum
+Contribution 20, under an orthographic camera and without culling.
 The full run adds a scene of Garden's size, 2,500,261 discs.
 
-On Shannon all 55 checks of the full run pass, 3DGS ones included. No scene
-uses an orthographic camera yet. Moving
-the pixel centres half a pixel in the shader, as a negative control, fails 21
+On Shannon all 57 checks of the full run pass, 3DGS ones included. Moving
+the pixel centres half a pixel in the shader, as a negative control, fails 23
 checks.
 
 Two tolerances follow from float arithmetic rather than from the code:
@@ -269,8 +281,8 @@ At Garden's size, with 953,334 discs visible, a full preparation takes
 ### Metal against the CPU reference
 
 `verify_gpu_preparation` runs the same 2DGS scenes through Metal. On an
-Apple M3 all 55 checks of the full run pass, and the same half-pixel error
-fails 21. At Garden's size a full preparation takes 11.1 ms on the GPU, and
+Apple M3 all 57 checks of the full run pass, and the same half-pixel error
+fails 23. At Garden's size a full preparation takes 11.1 ms on the GPU, and
 an incremental frame 4.1 ms.
 
 ### In RViz

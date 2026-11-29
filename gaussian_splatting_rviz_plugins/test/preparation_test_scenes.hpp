@@ -193,6 +193,33 @@ inline ProjectionParameters makeSurfelProjection()
   return projection;
 }
 
+// The same viewport under an orthographic camera, 6 m tall, with the depth
+// range [0, 1]. Clip w is 1 everywhere, so T_w gives no depth.
+inline ProjectionParameters makeOrthographicSurfelProjection()
+{
+  ProjectionParameters projection = makeSurfelProjection();
+  const float half_height = 3.0f;
+  const float aspect = projection.viewport_size[0] / projection.viewport_size[1];
+  const float near_clip = projection.near_clip;
+  const float far_clip = 100.0f;
+  const float rows[16] = {
+    1.0f / (half_height * aspect), 0, 0, 0,
+    0, 1.0f / half_height, 0, 0,
+    0, 0, 1.0f / (near_clip - far_clip), near_clip / (near_clip - far_clip),
+    0, 0, 0, 1};
+  std::memcpy(projection.worldviewproj_rows, rows, sizeof(rows));
+  return projection;
+}
+
+// The near depth surfelAlpha() is given, as the display gives it: the near
+// clip under perspective, and none under an orthographic camera, whose
+// projection has a constant clip w.
+inline float surfelNearDepth(const ProjectionParameters & projection)
+{
+  const float * w = projection.worldviewproj_rows + 12;
+  return w[0] == 0.0f && w[1] == 0.0f && w[2] == 0.0f ? -1e30f : projection.near_clip;
+}
+
 // A random unit quaternion, (x, y, z, w).
 inline void randomQuaternion(float * quat)
 {
@@ -341,6 +368,25 @@ inline bool nearContributionThreshold(
          1e-3 * projection.min_contribution;
 }
 
+// nearContributionThreshold() for a disc.
+inline bool nearSurfelContributionThreshold(
+  const ProjectionParameters & projection, const SplatRecord & record, const float colour[3])
+{
+  if (projection.min_contribution <= 0.0f) {
+    return false;
+  }
+  ProjectionParameters all = projection;
+  all.min_contribution = 0.0f;
+  ProjectedSurfel full;
+  if (!projectSurfel(all, record, colour, full)) {
+    return false;
+  }
+  const float contribution =
+    surfelContribution(full.colour[3], full.transform, std::max(projection.eps2d, 0.0f));
+  return std::fabs(contribution - projection.min_contribution) <=
+         1e-3 * projection.min_contribution;
+}
+
 // How far two projected quads disagree, in units of what float rounding can
 // explain: above 1 is a real difference. Centres are measured in pixels, and
 // the ellipses through a1 a1^T + a2 a2^T in square pixels, which does not care
@@ -452,11 +498,13 @@ inline double surfelDifference(
     const double spread =
       1e-6 * std::max(std::fabs(want.box_min[i]), std::fabs(want.box_max[i]));
     worst = std::max(
-      worst, scaledError(onScreen(got.box_min[i], 0.0f), onScreen(want.box_min[i], 0.0f),
-      5e-2 + spread, 1e-3));
+      worst, scaledError(
+        onScreen(got.box_min[i], 0.0f), onScreen(want.box_min[i], 0.0f),
+        5e-2 + spread, 1e-3));
     worst = std::max(
-      worst, scaledError(onScreen(got.box_max[i], 0.0f), onScreen(want.box_max[i], 0.0f),
-      5e-2 + spread, 1e-3));
+      worst, scaledError(
+        onScreen(got.box_max[i], 0.0f), onScreen(want.box_max[i], 0.0f),
+        5e-2 + spread, 1e-3));
   }
   worst = std::max(worst, scaledError(got.depth, want.depth, 1e-5, 1e-5));
   worst = std::max(worst, scaledError(got.colour[3], want.colour[3], 1e-6, 1e-6));
@@ -473,8 +521,8 @@ inline double surfelDifference(
     for (int gx = 0; gx <= 4; ++gx) {
       const float x = std::round(low[0] + (high[0] - low[0]) * static_cast<float>(gx) / 4.0f);
       const float y = std::round(low[1] + (high[1] - low[1]) * static_cast<float>(gy) / 4.0f);
-      const float a = surfelAlpha(got, x, y, projection.eps2d, projection.near_clip);
-      const float b = surfelAlpha(want, x, y, projection.eps2d, projection.near_clip);
+      const float a = surfelAlpha(got, x, y, projection.eps2d, surfelNearDepth(projection));
+      const float b = surfelAlpha(want, x, y, projection.eps2d, surfelNearDepth(projection));
       if (a <= cutoff_band && b <= cutoff_band) {
         continue;
       }

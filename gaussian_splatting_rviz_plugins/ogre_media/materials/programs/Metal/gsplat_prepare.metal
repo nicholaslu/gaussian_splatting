@@ -836,6 +836,15 @@ static ProjectedSurfel projectSurfel(
   if (surfelConic(tu, tv, tw, 3.0, filter_centre, reference_extent) == 0.0) {
     return out;
   }
+  // surfelContribution() in splat_view.hpp.
+  if (q.min_contribution > 0.0) {
+    const float2 c = float2(tu.z, tv.z) / tw.z;
+    const float determinant = ((tu.x - c.x * tw.x) * (tv.y - c.y * tw.y) -
+      (tu.y - c.x * tw.y) * (tv.x - c.y * tw.x)) / (tw.z * tw.z);
+    if (alpha * 6.28318530718 * max(abs(determinant), max(q.eps2d, 0.0)) < q.min_contribution) {
+      return out;
+    }
+  }
   // Alpha reaches the cutoff where rho = 2 ln(alpha / cutoff); the box covers
   // both the disc's ellipse and the filter's circle out to there.
   const float radius = min(q.sigma_radius, sqrt(2.0 * log(alpha / alpha_cutoff)));

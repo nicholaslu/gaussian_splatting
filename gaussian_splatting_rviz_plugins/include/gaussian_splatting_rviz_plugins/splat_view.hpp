@@ -512,10 +512,31 @@ inline float surfelConic(
   return d;
 }
 
+// What a projected disc adds to the image, in fully opaque pixels, as
+// splatContribution() measures a 3D splat: its opacity integrated over its
+// footprint, occlusion ignored. The disc's own Gaussian, of unit variance in
+// (u, v), covers |det J| square pixels per unit area, J being the Jacobian of
+// the map from (u, v) to pixels at the disc's centre; the screen-space filter
+// covers eps2d. Where the disc's value is the larger of the two the larger
+// integral is the closer, and a disc seen edge-on keeps the filter's.
+inline float surfelContribution(float alpha, const float * transform, float eps2d)
+{
+  const float * tu = transform;
+  const float * tv = transform + 3;
+  const float * tw = transform + 6;
+  const float x = tu[2] / tw[2];
+  const float y = tv[2] / tw[2];
+  const float determinant =
+    ((tu[0] - x * tw[0]) * (tv[1] - y * tw[1]) - (tu[1] - x * tw[1]) * (tv[0] - y * tw[0])) /
+    (tw[2] * tw[2]);
+  return alpha * 6.28318530718f * std::max(std::fabs(determinant), eps2d);
+}
+
 // Projects a TYPE_2DGS splat, whose record holds its two scales and a zero
 // third. Returns false for a splat that draws nothing - its centre no farther
-// than q.near_clip in view depth, an opacity below the cutoff, or a transform
-// with no defined filter centre - and leaves it an empty box outside the clip
+// than q.near_clip in view depth, an opacity below the cutoff, a transform
+// with no defined filter centre, or a contribution below q.min_contribution
+// (see surfelContribution()) - and leaves it an empty box outside the clip
 // volume, as projectSplat() leaves a rejected 3D splat.
 //
 // Departures from the reference, all deliberate and in
@@ -583,9 +604,19 @@ inline bool projectSurfel(
     out.transform[r * 3 + 2] = p[0] * x + p[1] * y + p[2] * z + p[3];
   }
 
+  const auto reject = [&out]() {
+      out = ProjectedSurfel{};
+      out.depth = 2.0f;
+      return false;
+    };
   float reference_extent[2];
   if (surfelConic(out.transform, 3.0f, out.filter_centre, reference_extent) == 0.0f) {
-    return false;
+    return reject();
+  }
+  if (q.min_contribution > 0.0f &&
+    surfelContribution(alpha, out.transform, std::max(q.eps2d, 0.0f)) < q.min_contribution)
+  {
+    return reject();
   }
 
   // Alpha reaches the cutoff where rho = 2 ln(alpha / cutoff), and rho is the

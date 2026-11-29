@@ -563,7 +563,7 @@ GaussianSplattingDisplay::GaussianSplattingDisplay()
     "steps off, and about 18% faster at 0.25, with 4% (the error 8-bit blending "
     "used to make). Higher values thin fine detail and darken slightly. Close "
     "views gain little, since their cost is large splats. Checked every frame "
-    "against the current projection; GPU preparation only.",
+    "against the current projection; for 3D splats, GPU preparation only.",
     culling_property_);
   min_contribution_property_->setMin(0.0f);
   min_contribution_property_->setMax(4.0f);

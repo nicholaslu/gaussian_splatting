@@ -162,6 +162,10 @@ bool check(
     } else {
       std::memcpy(colour, &reference.colours[std::size_t(want_splat) * 3], sizeof(colour));
     }
+    if (surfels && nearSurfelContributionThreshold(projection, scene.records[want_splat], colour)) {
+      ++borderline;
+      continue;
+    }
     if (surfels) {
       ProjectedSurfel expected;
       culled += !projectSurfel(projection, scene.records[want_splat], colour, expected);
@@ -237,8 +241,9 @@ bool check(
   }
   if (surfels) {
     std::printf(
-      "\n  discs drawn nothing by projectSurfel(): %zu; alpha samples skipped as "
-      "ill-conditioned: %zu", culled, illConditionedSamples());
+      "\n  discs drawn nothing by projectSurfel(): %zu, at the minimum contribution: %zu; "
+      "alpha samples skipped as ill-conditioned: %zu", culled, borderline,
+      illConditionedSamples());
     illConditionedSamples() = 0;
   } else if (projection.min_contribution > 0.0f) {
     std::printf("  below the minimum contribution: %zu, at it: %zu", culled, borderline);
@@ -506,6 +511,14 @@ int main(int argc, char ** argv)
         ProjectionParameters unfiltered = projection;
         unfiltered.eps2d = 0.0f;
         failures += !verify("  2DGS without the filter", context, discs, view, unfiltered);
+        ProjectionParameters thinned = projection;
+        thinned.min_contribution = 20.0f;
+        failures += !verify("  2DGS minimum contribution 20", context, discs, view, thinned);
+        // Culling against the same box the orthographic camera sees.
+        ViewParameters flat = makeView(discs, kViewCulling, 100, 0.1f, 0.2f, 1.0f);
+        flat.ortho_scale = 120.0f;
+        failures += !verify(
+          "  2DGS orthographic", context, discs, flat, makeOrthographicSurfelProjection());
       }
       Scene unculled = makeSurfelScene(150000, 3, Layout::kRandom);
       if (!load(context, unculled, nil, true)) {

@@ -214,7 +214,6 @@ OpenGL path differently.
 
 ## Known issues
 
-- Minimum Contribution does not apply to 2D Gaussian splats (`TYPE_2DGS`).
 - The CPU fallback on OpenGL addresses its data texture through a float, which
   is exact only up to 5,592,405 splats; above that some splats may read a
   neighbour's data. GPU preparation is not affected. See
