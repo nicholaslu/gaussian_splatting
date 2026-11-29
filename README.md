@@ -133,8 +133,8 @@ for the exact layout.
 
 The message also defines 2D Gaussian splats (`TYPE_2DGS`, oriented discs).
 The display draws them as the 2DGS reference does, intersecting each pixel's
-ray with the disc, but only with OpenGL 4.3 GPU preparation; elsewhere it
-reports an error. The publisher reads both kinds of `.ply` and tells them
+ray with the disc, with OpenGL 4.3 or Metal GPU preparation or on the CPU
+fallback. The publisher reads both kinds of `.ply` and tells them
 apart by their number of scales. See
 [`docs/2dgs_rendering.md`](docs/2dgs_rendering.md).
 
@@ -214,9 +214,7 @@ OpenGL path differently.
 
 ## Known issues
 
-- 2D Gaussian splats (`TYPE_2DGS`) are drawn only with OpenGL 4.3 GPU
-  preparation: not on Metal, and not by the CPU fallback. Minimum
-  Contribution does not apply to them.
+- Minimum Contribution does not apply to 2D Gaussian splats (`TYPE_2DGS`).
 - The CPU fallback on OpenGL addresses its data texture through a float, which
   is exact only up to 5,592,405 splats; above that some splats may read a
   neighbour's data. GPU preparation is not affected. See

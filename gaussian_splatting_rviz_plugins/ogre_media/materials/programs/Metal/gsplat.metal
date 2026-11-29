@@ -233,3 +233,92 @@ fragment half4 gsplat_fp(GaussianSplatOut in [[stage_in]])
     // Premultiplied alpha; see the GLSL fragment shader for why.
     return half4(half3(in.color.rgb * alpha), half(alpha));
 }
+
+// 2D discs (TYPE_2DGS), prepared as ProjectedSurfel by reproject_surfels in
+// gsplat_prepare.metal; counterpart of ../GLSL/gsplat_surfel.{vert,frag}.
+// Pixel coordinates follow the 2DGS reference: centres on integers, rows
+// counted upwards from the bottom of the viewport.
+struct SurfelIn
+{
+    float4 tuTvx            [[attribute(8)]];   // T_u, T_v.x
+    float4 tvyzTwxy         [[attribute(9)]];   // T_v.yz, T_w.xy
+    float4 twzFilterBoxMinX [[attribute(10)]];  // T_w.z, filter centre, box min x
+    float4 boxMinYMaxDepth  [[attribute(11)]];  // box min y, box max, NDC depth
+    float4 color            [[attribute(3)]];   // rgb, opacity
+    float2 corner           [[attribute(12)]];  // quad corner in [-1, 1]
+};
+
+struct SurfelOut
+{
+    float4 position [[position]];
+    float3 tu;
+    float3 tv;
+    float3 tw;
+    float2 filterCentre;
+    float2 pixel;
+    float4 color;
+    // Uniforms of the vertex program, handed on: Ogre writes a fragment
+    // program's parameters too, but one block per pass keeps it simpler.
+    float eps2d [[flat]];
+    float nearDepth [[flat]];
+};
+
+// Bound by name; see GaussianSplatUniforms.
+struct SurfelUniforms
+{
+    float4 vpsize;
+    float eps2d;
+    float near_depth;
+};
+
+vertex SurfelOut gsplat_surfel_vp(
+    SurfelIn in [[stage_in]],
+    constant SurfelUniforms & u [[buffer(CONST_SLOT_START)]])
+{
+    // The box holds the pixel centres to draw; its edges move out half a pixel
+    // to cover whole pixels, and are held to the viewport.
+    const float2 low = float2(-0.5);
+    const float2 high = u.vpsize.xy - 0.5;
+    const float2 boxMin = metal::clamp(float2(in.twzFilterBoxMinX.w, in.boxMinYMaxDepth.x) - 0.5,
+        low, high);
+    const float2 boxMax = metal::clamp(in.boxMinYMaxDepth.yz + 0.5, low, high);
+    const float2 pixel = metal::mix(boxMin, boxMax, in.corner * 0.5 + 0.5);
+
+    SurfelOut out;
+    out.position = float4((pixel + 0.5) * 2.0 / u.vpsize.xy - 1.0, in.boxMinYMaxDepth.w, 1.0);
+    out.tu = in.tuTvx.xyz;
+    out.tv = float3(in.tuTvx.w, in.tvyzTwxy.xy);
+    out.tw = float3(in.tvyzTwxy.zw, in.twzFilterBoxMinX.x);
+    out.filterCentre = in.twzFilterBoxMinX.yz;
+    out.pixel = pixel;
+    out.color = in.color;
+    out.eps2d = u.eps2d;
+    out.nearDepth = u.near_depth;
+    return out;
+}
+
+// surfelAlpha() in splat_view.hpp at this fragment's pixel centre.
+fragment half4 gsplat_surfel_fp(SurfelOut in [[stage_in]])
+{
+    const float3 k = in.pixel.x * in.tw - in.tu;
+    const float3 l = in.pixel.y * in.tw - in.tv;
+    const float3 p = metal::cross(k, l);
+    if (p.z == 0.0) {
+        metal::discard_fragment();
+    }
+    const float2 uv = p.xy / p.z;
+    float rho = metal::dot(uv, uv);
+    if (in.eps2d > 0.0) {
+        const float2 d = in.filterCentre - in.pixel;
+        rho = metal::min(rho, metal::dot(d, d) / in.eps2d);
+    }
+    const float depth = metal::dot(float3(uv, 1.0), in.tw);
+    if (depth < in.nearDepth) {
+        metal::discard_fragment();
+    }
+    const float alpha = metal::min(0.99, in.color.a * metal::exp(-0.5 * rho));
+    if (alpha < (1.0 / 255.0)) {
+        metal::discard_fragment();
+    }
+    return half4(half3(in.color.rgb * alpha), half(alpha));
+}

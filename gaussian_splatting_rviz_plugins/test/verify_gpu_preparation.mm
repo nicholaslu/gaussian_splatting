@@ -7,7 +7,8 @@
 // arguments, every entry of the depth order including ties, every colour, and
 // every projected quad within float rounding. Incremental preparation is held
 // to the same: while it builds an order it must draw the previous one exactly,
-// projected for the new camera, and then the new one.
+// projected for the new camera, and then the new one. 2D Gaussian splats run
+// the same cases that matter to them against projectSurfel().
 //
 // `colcon test` runs it through CTest with --quick. The full run adds a
 // Garden-sized scene (5,834,784 splats at degree 3, about 2.7 GB) and times
@@ -44,11 +45,15 @@ using namespace gaussian_splatting_rviz_plugins::verification;
 using gaussian_splatting_rviz_plugins::OrderedSplat;
 using gaussian_splatting_rviz_plugins::MetalViewPreparationCore;
 using gaussian_splatting_rviz_plugins::ProjectedInstance;
+using gaussian_splatting_rviz_plugins::ProjectedSurfel;
 using gaussian_splatting_rviz_plugins::ProjectionParameters;
 using gaussian_splatting_rviz_plugins::SplatRecord;
 using gaussian_splatting_rviz_plugins::ViewParameters;
 using gaussian_splatting_rviz_plugins::prepareSplat;
+using gaussian_splatting_rviz_plugins::kViewCulling;
+using gaussian_splatting_rviz_plugins::kViewPerspective;
 using gaussian_splatting_rviz_plugins::projectSplat;
+using gaussian_splatting_rviz_plugins::projectSurfel;
 
 struct Context
 {
@@ -59,14 +64,16 @@ struct Context
   id<MTLBuffer> draw = nil;
 };
 
-bool load(Context & context, const Scene & scene, id<MTLCommandBuffer> last_user)
+bool load(
+  Context & context, const Scene & scene, id<MTLCommandBuffer> last_user, bool surfels = false)
 {
-  if (context.core->count() != scene.count) {
-    if (!context.core->configure(scene.count, kIndexCount)) {
+  if (context.core->count() != scene.count || context.core->surfels() != surfels) {
+    if (!context.core->configure(scene.count, kIndexCount, surfels)) {
       return false;
     }
     context.instances = nil;
-    const std::size_t instance_bytes = std::size_t(scene.count) * sizeof(ProjectedInstance);
+    const std::size_t instance_bytes = std::size_t(scene.count) *
+      (surfels ? sizeof(ProjectedSurfel) : sizeof(ProjectedInstance));
     context.instances = [context.device newBufferWithLength:instance_bytes
                                                     options:MTLResourceStorageModeShared];
     context.draw = [context.device newBufferWithLength:sizeof(DrawIndexedArguments)
@@ -130,6 +137,8 @@ bool check(
   const auto * order =
     static_cast<const OrderedSplat *>(context.core->drawnBuffer().contents);
   const auto * drawn = static_cast<const ProjectedInstance *>(context.instances.contents);
+  const bool surfels = context.core->surfels();
+  const auto * discs = static_cast<const ProjectedSurfel *>(context.instances.contents);
 
   std::size_t order_bad = 0, quad_bad = 0, nonfinite = 0, colour_bad = 0;
   // Splats the projection culls, and those it culls or keeps within rounding.
@@ -152,6 +161,34 @@ bool check(
       splatColour(scene, *colour_view, want_splat, colour);
     } else {
       std::memcpy(colour, &reference.colours[std::size_t(want_splat) * 3], sizeof(colour));
+    }
+    if (surfels) {
+      ProjectedSurfel expected;
+      culled += !projectSurfel(projection, scene.records[want_splat], colour, expected);
+      const double difference = surfelDifference(discs[i], expected, projection);
+      if (!std::isfinite(difference)) {
+        ++nonfinite;
+      } else {
+        worst_quad = std::max(worst_quad, difference);
+        if (difference > 1.0) {
+          ++quad_bad;
+          if (first_quad_bad < 0) {
+            first_quad_bad = static_cast<decltype(first_quad_bad)>(i);
+          }
+        }
+      }
+      for (int c = 0; c < 3; ++c) {
+        const float got = discs[i].colour[c];
+        if (!std::isfinite(got)) {
+          ++nonfinite;
+          continue;
+        }
+        const double colour_difference =
+          std::fabs(static_cast<double>(got) - expected.colour[c]);
+        worst = std::max(worst, colour_difference);
+        colour_bad += colour_difference > 1e-4;
+      }
+      continue;
     }
     if (nearContributionThreshold(projection, scene.records[want_splat], colour)) {
       ++borderline;
@@ -198,11 +235,24 @@ bool check(
   if (first_bad >= 0) {
     std::printf("  first order mismatch at %ld", first_bad);
   }
-  if (projection.min_contribution > 0.0f) {
+  if (surfels) {
+    std::printf(
+      "\n  discs drawn nothing by projectSurfel(): %zu; alpha samples skipped as "
+      "ill-conditioned: %zu", culled, illConditionedSamples());
+    illConditionedSamples() = 0;
+  } else if (projection.min_contribution > 0.0f) {
     std::printf("  below the minimum contribution: %zu, at it: %zu", culled, borderline);
   }
   std::printf("\n");
-  if (first_quad_bad >= 0) {
+  if (first_quad_bad >= 0 && surfels) {
+    const std::uint32_t splat = std::uint32_t(reference.order[std::size_t(first_quad_bad)]);
+    ProjectedSurfel expected;
+    projectSurfel(
+      projection, scene.records[splat], &reference.colours[std::size_t(splat) * 3], expected);
+    std::printf("  first disc mismatch at %ld, splat %u:\n", first_quad_bad, splat);
+    printSurfel("gpu", discs[first_quad_bad]);
+    printSurfel("cpu", expected);
+  } else if (first_quad_bad >= 0) {
     const std::uint32_t splat = std::uint32_t(reference.order[std::size_t(first_quad_bad)]);
     ProjectedInstance expected;
     projectSplat(
@@ -421,6 +471,62 @@ int main(int argc, char ** argv)
       }
       if (!quick && c.count == kGardenCount) {
         timeStages(context, view, projection);
+      }
+    }
+
+    // 2D Gaussian splats: the same preparation, projected as discs. The order
+    // and the colours are the 3D path's; what is new is the projection,
+    // checked from an old order while the next is built, and with refreshed
+    // colours.
+    {
+      Scene discs = makeSurfelScene(200000, 15, Layout::kRandom);
+      const ProjectionParameters projection = makeSurfelProjection();
+      const std::uint32_t both = kViewCulling | kViewPerspective;
+      if (!load(context, discs, nil, true)) {
+        std::printf("2DGS FAIL: %s\n", core.error().c_str());
+        ++failures;
+      } else {
+        const ViewParameters view = makeView(discs, both, 100, 0.1f, 0.2f, 1.0f);
+        failures += !verify("2DGS random, degree 3", context, discs, view, projection);
+        failures += !verify(
+          "  2DGS narrower view", context, discs,
+          makeView(discs, both, 100, 0.1f, 0.2f, 1.0f, 1.0f), projection);
+        ProjectionParameters moved = projection;
+        moved.viewport_size[0] = 1600.0f;
+        moved.viewport_size[1] = 900.0f;
+        moved.viewport_size[2] = 1.0f / 1600.0f;
+        moved.viewport_size[3] = 1.0f / 900.0f;
+        moved.fovy = 0.8f;
+        moved.near_clip = 0.3f;
+        ViewParameters to = makeView(discs, both, 100, 0.4f, 0.2f, 1.0f, 2.0f);
+        to.local_camera[0] = 0.6f;
+        to.local_camera[1] = -0.4f;
+        to.local_camera[2] = 0.3f;
+        failures += verifyIncremental(context, discs, view, to, moved);
+        ProjectionParameters unfiltered = projection;
+        unfiltered.eps2d = 0.0f;
+        failures += !verify("  2DGS without the filter", context, discs, view, unfiltered);
+      }
+      Scene unculled = makeSurfelScene(150000, 3, Layout::kRandom);
+      if (!load(context, unculled, nil, true)) {
+        std::printf("2DGS culling off FAIL: %s\n", core.error().c_str());
+        ++failures;
+      } else {
+        failures += !verify(
+          "2DGS culling off, degree 1", context, unculled,
+          makeView(unculled, 0, 100, 0.1f, 0.2f, 1.0f), projection);
+      }
+      if (!quick) {
+        // The size of the trained 2DGS Garden scene.
+        Scene garden = makeSurfelScene(2500261, 15, Layout::kRandom);
+        const ViewParameters view = makeView(garden, both, 100, 0.1f, 0.2f, 1.0f);
+        if (!load(context, garden, nil, true)) {
+          std::printf("2DGS garden-sized FAIL: %s\n", core.error().c_str());
+          ++failures;
+        } else {
+          failures += !verify("2DGS garden-sized, degree 3", context, garden, view, projection);
+          timeStages(context, view, projection);
+        }
       }
     }
 

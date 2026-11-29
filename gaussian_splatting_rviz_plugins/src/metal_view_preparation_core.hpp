@@ -67,7 +67,10 @@ public:
 
   // Sizes the scratch buffers for `count` splats, drawn with `index_count`
   // indices each. Drops any scene data and both orders.
-  bool configure(std::uint32_t count, std::uint32_t index_count);
+  // `surfels` makes the draw stream ProjectedSurfel, for 2D discs
+  // (TYPE_2DGS), rather than ProjectedInstance.
+  bool configure(std::uint32_t count, std::uint32_t index_count, bool surfels = false);
+  bool surfels() const {return surfels_;}
   void clear();
 
   // Copies scene data in, over the existing buffers when the sizes match.
@@ -176,6 +179,7 @@ private:
   id<MTLComputePipelineState> scatter_pipeline_ = nil;
   id<MTLComputePipelineState> shade_pipeline_ = nil;
   id<MTLComputePipelineState> gather_pipeline_ = nil;
+  id<MTLComputePipelineState> surfel_gather_pipeline_ = nil;
   id<MTLComputePipelineState> finish_pipeline_ = nil;
   id<MTLComputePipelineState> recolour_pipeline_ = nil;
 
@@ -183,6 +187,7 @@ private:
   std::uint32_t tile_count_ = 0;
   std::uint32_t index_count_ = 0;
   std::uint32_t gather_width_ = 0;
+  bool surfels_ = false;
 
   id<MTLBuffer> splats_ = nil;
   id<MTLBuffer> sh_dc_ = nil;

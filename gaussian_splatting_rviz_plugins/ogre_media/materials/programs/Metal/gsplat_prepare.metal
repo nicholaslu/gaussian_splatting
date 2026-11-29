@@ -85,6 +85,18 @@ struct ProjectedInstance
   float4 colour;
 };
 
+// ProjectedSurfel in splat_view.hpp, as five quadruples: the rows T_u, T_v
+// and T_w; the filter centre; the box's corners and the centre's depth;
+// colour and opacity.
+struct ProjectedSurfel
+{
+  float4 tu_tvx;
+  float4 tvyz_twxy;
+  float4 twz_filter_boxminx;
+  float4 boxminy_boxmax_depth;
+  float4 colour;
+};
+
 struct ViewParameters
 {
   float4 world_rows[4];
@@ -751,4 +763,125 @@ kernel void reproject_gather(
   }
   const OrderedSplat d = drawn[output];
   instances[output] = projectSplat(splats[d.splat], float3(d.colour), q);
+}
+
+// surfelConic() in splat_view.hpp: the box of a disc's ellipse out to `cutoff`
+// standard deviations, bounded only where the returned d is negative.
+static float surfelConic(
+  float3 tu, float3 tv, float3 tw, float cutoff, thread float2 & centre,
+  thread float2 & half_extent)
+{
+  centre = float2(0.0);
+  half_extent = float2(0.0);
+  const float kk = cutoff * cutoff;
+  const float d = kk * tw.x * tw.x + kk * tw.y * tw.y - tw.z * tw.z;
+  if (d == 0.0) {
+    return d;
+  }
+  const float3 f = float3(kk / d, kk / d, -1.0 / d);
+  centre = float2(dot(f, tu * tw), dot(f, tv * tw));
+  const float2 h = centre * centre - float2(dot(f, tu * tu), dot(f, tv * tv));
+  half_extent = sqrt(max(h, float2(1e-4)));
+  return d;
+}
+
+// A TYPE_2DGS splat projected as a disc; projectSurfel() in splat_view.hpp is
+// the reference it is checked against. A disc that draws nothing gets an
+// empty box outside the clip volume.
+static ProjectedSurfel projectSurfel(
+  SplatRecord splat, float3 colour, constant ProjectionParameters & q)
+{
+  ProjectedSurfel out;
+  out.tu_tvx = float4(0.0);
+  out.tvyz_twxy = float4(0.0);
+  out.twz_filter_boxminx = float4(0.0);
+  out.boxminy_boxmax_depth = float4(0.0, 0.0, 0.0, 2.0);
+  out.colour = float4(0.0);
+
+  const float alpha_cutoff = 1.0 / 255.0;
+  const float alpha = splat.opacity;
+  if (alpha < alpha_cutoff) {
+    return out;
+  }
+  const float4 p = float4(float3(splat.position), 1.0);
+  const float view_depth = -dot(q.worldview_rows[2], p);
+  const float clip_w = dot(q.worldviewproj_rows[3], p);
+  if (view_depth <= q.near_clip || clip_w <= 0.0) {
+    return out;
+  }
+
+  const float x = splat.quat.x;
+  const float y = splat.quat.y;
+  const float z = splat.quat.z;
+  const float w = splat.quat.w;
+  const float3 scale = float3(splat.scale);
+  const float3 axis_u = scale.x *
+    float3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y));
+  const float3 axis_v = scale.y *
+    float3(2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x));
+
+  // World to homogeneous pixels, pixel centres on integers.
+  const float2 size = q.viewport_size.xy;
+  const float4 pixel_x = 0.5 * size.x * q.worldviewproj_rows[0] +
+    (0.5 * size.x - 0.5) * q.worldviewproj_rows[3];
+  const float4 pixel_y = 0.5 * size.y * q.worldviewproj_rows[1] +
+    (0.5 * size.y - 0.5) * q.worldviewproj_rows[3];
+  const float4 pixel_w = q.worldviewproj_rows[3];
+  const float3 tu = float3(dot(pixel_x.xyz, axis_u), dot(pixel_x.xyz, axis_v), dot(pixel_x, p));
+  const float3 tv = float3(dot(pixel_y.xyz, axis_u), dot(pixel_y.xyz, axis_v), dot(pixel_y, p));
+  const float3 tw = float3(dot(pixel_w.xyz, axis_u), dot(pixel_w.xyz, axis_v), dot(pixel_w, p));
+
+  float2 filter_centre;
+  float2 reference_extent;
+  if (surfelConic(tu, tv, tw, 3.0, filter_centre, reference_extent) == 0.0) {
+    return out;
+  }
+  // Alpha reaches the cutoff where rho = 2 ln(alpha / cutoff); the box covers
+  // both the disc's ellipse and the filter's circle out to there.
+  const float radius = min(q.sigma_radius, sqrt(2.0 * log(alpha / alpha_cutoff)));
+  float2 centre;
+  float2 half_extent;
+  float2 box_min = float2(-0.5);
+  float2 box_max = size - 0.5;
+  if (surfelConic(tu, tv, tw, radius, centre, half_extent) < 0.0) {
+    box_min = centre - half_extent;
+    box_max = centre + half_extent;
+  }
+  if (q.eps2d > 0.0) {
+    const float filter_radius = radius * sqrt(q.eps2d);
+    box_min = min(box_min, filter_centre - filter_radius);
+    box_max = max(box_max, filter_centre + filter_radius);
+  }
+  const float depth = dot(q.worldviewproj_rows[2], p) / clip_w;
+  out.tu_tvx = float4(tu, tv.x);
+  out.tvyz_twxy = float4(tv.yz, tw.xy);
+  out.twz_filter_boxminx = float4(tw.z, filter_centre, box_min.x);
+  out.boxminy_boxmax_depth = float4(box_min.y, box_max, depth);
+  out.colour = float4(colour, alpha);
+  return out;
+}
+
+// reproject_gather for 2D Gaussian splats: each survivor projected as a disc.
+kernel void reproject_surfels(
+  device const OrderedSplat * drawn [[buffer(0)]],
+  device const SplatRecord * splats [[buffer(1)]],
+  device const PreparationState & state [[buffer(4)]],
+  device ProjectedSurfel * instances [[buffer(5)]],
+  constant ProjectionParameters & q [[buffer(6)]],
+  device DrawIndexedArguments * draw [[buffer(7)]],
+  constant uint & index_count [[buffer(8)]],
+  uint output [[thread_position_in_grid]])
+{
+  if (output == 0) {
+    draw->index_count = index_count;
+    draw->instance_count = state.visible;
+    draw->index_start = 0u;
+    draw->base_vertex = 0;
+    draw->base_instance = 0u;
+  }
+  if (output >= state.visible) {
+    return;
+  }
+  const OrderedSplat d = drawn[output];
+  instances[output] = projectSurfel(splats[d.splat], float3(d.colour), q);
 }

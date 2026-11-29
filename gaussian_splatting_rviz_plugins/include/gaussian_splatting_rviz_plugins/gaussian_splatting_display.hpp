@@ -87,7 +87,7 @@ private:
   void createSplatDataTexture(std::size_t count);
   void writeSplatDataTexture();
   void applyShaderParams();
-  void writeSortedInstances();
+  void writeSortedInstances(const ProjectionParameters & projection);
   void sortIndexBuffer();
 
   // Offscreen rendering at a fraction of the viewport resolution. Splat cost is
@@ -103,7 +103,6 @@ private:
   // What the vertex program used to receive as auto parameters, for the
   // viewport that rasterises the splats.
   ProjectionParameters makeProjectionParameters(Ogre::Camera * camera, float sigma_radius);
-  bool surfelsSupported() const;
   void applySurfelShaderParams(const ProjectionParameters & projection, bool perspective);
   // Rebuilds the mesh in the CPU path's format and prepares it there, for when
   // GPU preparation fails with projected instances already allocated.
@@ -183,6 +182,8 @@ private:
   // Under GPU preparation the records exist only until they are uploaded.
   std::vector<SplatRecord> records_;
   std::vector<DrawInstance> draw_instances_;
+  // The CPU path's draw stream for 2D discs, projected as GPU preparation does.
+  std::vector<ProjectedSurfel> surfel_instances_;
 
   // Per-worker output for the cull pass, kept between frames so that a frame
   // does not allocate. Each worker fills its own vector and the results are
@@ -232,8 +233,8 @@ private:
   bool order_exact_ = false;
   // The mesh holds ProjectedInstance records rather than DrawInstance ones.
   bool gpu_projected_ = false;
-  // The splats are 2D discs, and the mesh holds ProjectedSurfel records. Only
-  // GPU preparation draws them.
+  // The splats are 2D discs, and the mesh holds ProjectedSurfel records,
+  // written by GPU preparation or, on the CPU path, by writeSortedInstances().
   bool surfels_ = false;
   ProjectionParameters last_projection_{};
   bool sort_dirty_ = true;

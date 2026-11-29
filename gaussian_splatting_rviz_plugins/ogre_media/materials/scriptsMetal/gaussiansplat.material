@@ -110,3 +110,55 @@ material GaussianSplatting/RVizProjected
     scheme Depth
   }
 }
+
+// 2D discs (TYPE_2DGS), prepared as ProjectedSurfel instances: each a
+// screen-aligned box whose fragments intersect their ray with the disc, as
+// the 2DGS reference does; see docs/2dgs_rendering.md.
+vertex_program GaussianSplatting/RVizSurfelVP metal
+{
+  source gsplat.metal
+  entry_point gsplat_surfel_vp
+
+  default_params
+  {
+    param_named_auto vpsize viewport_size
+    param_named eps2d float 0.5
+    param_named near_depth float 0.01
+  }
+}
+
+fragment_program GaussianSplatting/RVizSurfelFP metal
+{
+  source gsplat.metal
+  entry_point gsplat_surfel_fp
+  shader_reflection_pair_hint GaussianSplatting/RVizSurfelVP
+}
+
+material GaussianSplatting/RVizSurfel
+{
+  technique render
+  {
+    pass
+    {
+      lighting off
+      cull_hardware none
+      cull_software none
+      scene_blend one one_minus_src_alpha
+      depth_write off
+
+      vertex_program_ref GaussianSplatting/RVizSurfelVP {}
+      fragment_program_ref GaussianSplatting/RVizSurfelFP {}
+    }
+  }
+
+  // See GaussianSplatting/RViz.
+  technique pick
+  {
+    scheme Pick
+  }
+
+  technique depth
+  {
+    scheme Depth
+  }
+}

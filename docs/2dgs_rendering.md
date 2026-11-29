@@ -6,9 +6,9 @@ Status:
 - The publisher loads 2DGS PLYs.
 - The CPU reference, `projectSurfel()` and `surfelAlpha()` in `splat_view.hpp`,
   matches the reference rasteriser (see "Verification").
-- OpenGL 4.3 GPU preparation projects discs as the CPU reference does, and
-  the display draws them. Metal and the CPU fallback do not yet; there the
-  display reports an error for `TYPE_2DGS`.
+- The display draws discs on every path: OpenGL 4.3 and Metal GPU
+  preparation project them as the CPU reference does, and the CPU fallback
+  projects them with the CPU reference itself.
 - Minimum Contribution does not apply to discs yet.
 
 This specifies how the display will draw 2D Gaussian splats (2DGS, Huang et
@@ -148,11 +148,12 @@ instance then carries:
 That is about 80 bytes per splat, against 48 today: about 190 MB more for a
 scene the size of Garden.
 
-The vertex shader (`gsplat_surfel.vert`) places the box's corners and hands
-the fragment shader each fragment's position in the reference's pixel
-convention as an interpolated value, so the render target's origin and
-Ogre's flip of render textures never enter the formula. The fragment shader
-(`gsplat_surfel.frag`) then runs the per-pixel formula. A box with a quad in
+The vertex shader (`gsplat_surfel.vert`, and `gsplat_surfel_vp` in
+`gsplat.metal`) places the box's corners and hands the fragment shader each
+fragment's position in the reference's pixel convention as an interpolated
+value, so the render target's origin and Ogre's flip of render textures never
+enter the formula. The fragment shader (`gsplat_surfel.frag`,
+`gsplat_surfel_fp`) then runs the per-pixel formula. A box with a quad in
 screen space, rather than the disc's own 3D quad, is what makes the low-pass
 filter possible.
 
@@ -167,12 +168,16 @@ filter possible.
 This draws every pixel the reference could, and none where alpha is below
 the cutoff. It is the same rule the 3DGS path uses.
 
-**Backends, in order:**
+**Backends:**
 
-1. A CPU reference in `splat_view.hpp`. Done.
-2. OpenGL 4.3, checked by `verify_gl_preparation` on Shannon. Done.
-3. Metal.
-4. The GLSL 1.20 shaders of the CPU fallback path.
+1. A CPU reference in `splat_view.hpp`.
+2. OpenGL 4.3 GPU preparation, checked by `verify_gl_preparation` on Shannon.
+3. Metal GPU preparation, checked by `verify_gpu_preparation`.
+4. The CPU fallback. Unlike 3D splats, which it hands to the vertex program
+   as an index into a data texture, it projects each visible disc with
+   `projectSurfel()` and uploads the same `ProjectedSurfel` stream GPU
+   preparation writes. The same material draws both, and the box is solved
+   once per disc rather than at each corner.
 
 ## Decisions
 
@@ -261,6 +266,13 @@ Two tolerances follow from float arithmetic rather than from the code:
 At Garden's size, with 953,334 discs visible, a full preparation takes
 3.2 ms on the RTX 4090. An incremental frame takes 0.8 ms on the GPU.
 
+### Metal against the CPU reference
+
+`verify_gpu_preparation` runs the same 2DGS scenes through Metal. On an
+Apple M3 all 55 checks of the full run pass, and the same half-pixel error
+fails 21. At Garden's size a full preparation takes 11.1 ms on the GPU, and
+an incremental frame 4.1 ms.
+
 ### In RViz
 
 The trained Garden model (see "Test data") was published with
@@ -269,6 +281,15 @@ at 1920x1040. It shows no holes or seams. It ran at about 940 fps with the
 camera still and 660-730 fps orbiting, with the GPU about half busy. The 3DGS
 model of the same scene, with 5.8 million splats, runs at 250-290 fps
 orbiting.
+
+It draws the same on the Mac through Metal, at RViz's 60 fps cap.
+
+With GPU preparation disabled (`GSPLAT_DISABLE_GPU_PREPARATION=1`), the CPU
+fallback draws the same image on both. Against the GPU path's image from the
+same view, 17 of 2.9 million pixels on the Mac and 6 of 1.2 million on
+Shannon differ by more than 2/255, and none by more than 9/255. Orbiting on
+the CPU fallback runs at 12-14 fps on Shannon, since every frame culls,
+shades, sorts and projects all 2.5 million discs on the CPU.
 
 ## Test data
 

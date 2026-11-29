@@ -93,11 +93,6 @@ public:
     return kOgreIndirectDraw ? "OpenGL 4.3" : "OpenGL 4.3 (every instance drawn)";
   }
 
-  bool supportsSurfels() const override
-  {
-    return true;
-  }
-
   bool setSurfels(bool surfels) override
   {
     surfels_ = surfels;

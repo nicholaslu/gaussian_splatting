@@ -90,6 +90,7 @@ MetalViewPreparationCore::MetalViewPreparationCore(
     scatter_pipeline_ = makePipeline(@"radix_scatter", Dispatch::kSimdRanked);
     shade_pipeline_ = makePipeline(@"shade_slots", Dispatch::kLinear);
     gather_pipeline_ = makePipeline(@"reproject_gather", Dispatch::kLinear);
+    surfel_gather_pipeline_ = makePipeline(@"reproject_surfels", Dispatch::kLinear);
     finish_pipeline_ = makePipeline(@"finish_order", Dispatch::kLinear);
     recolour_pipeline_ = makePipeline(@"recolour_order", Dispatch::kLinear);
   }
@@ -100,7 +101,7 @@ bool MetalViewPreparationCore::ready() const
   return keys_pipeline_ && compact_count_pipeline_ && compact_scan_pipeline_ &&
          compact_scatter_pipeline_ && histogram_pipeline_ && offset_pipeline_ &&
          base_pipeline_ && scatter_pipeline_ && shade_pipeline_ && gather_pipeline_ &&
-         finish_pipeline_ && recolour_pipeline_;
+         surfel_gather_pipeline_ && finish_pipeline_ && recolour_pipeline_;
 }
 
 const std::string & MetalViewPreparationCore::error() const
@@ -108,7 +109,8 @@ const std::string & MetalViewPreparationCore::error() const
   return error_;
 }
 
-bool MetalViewPreparationCore::configure(std::uint32_t count, std::uint32_t index_count)
+bool MetalViewPreparationCore::configure(
+  std::uint32_t count, std::uint32_t index_count, bool surfels)
 {
   clear();
   if (!ready()) {
@@ -121,10 +123,12 @@ bool MetalViewPreparationCore::configure(std::uint32_t count, std::uint32_t inde
 
   count_ = count;
   index_count_ = index_count;
+  surfels_ = surfels;
   tile_count_ = (count + kElementsPerTile - 1u) / kElementsPerTile;
   // Both survivor stages run from the same indirect arguments, sized for this.
+  const id<MTLComputePipelineState> gather = surfels_ ? surfel_gather_pipeline_ : gather_pipeline_;
   gather_width_ = static_cast<std::uint32_t>(std::min<NSUInteger>(
-      std::min(gather_pipeline_.maxTotalThreadsPerThreadgroup,
+      std::min(gather.maxTotalThreadsPerThreadgroup,
       shade_pipeline_.maxTotalThreadsPerThreadgroup), 256u));
 
   const NSUInteger pairs = static_cast<NSUInteger>(count) * sizeof(std::uint32_t) * 2u;
@@ -170,6 +174,7 @@ void MetalViewPreparationCore::clear()
   tile_count_ = 0;
   index_count_ = 0;
   gather_width_ = 0;
+  surfels_ = false;
   splats_ = nil;
   sh_dc_ = nil;
   sh_rest_ = nil;
@@ -402,14 +407,15 @@ bool MetalViewPreparationCore::encodeGather(
   id<MTLComputeCommandEncoder> encoder, const ProjectionParameters & projection,
   id<MTLBuffer> instances, id<MTLBuffer> draw_arguments)
 {
+  const NSUInteger instance_size = surfels_ ? sizeof(ProjectedSurfel) : sizeof(ProjectedInstance);
   if (current_ < 0 || !instances || !draw_arguments ||
-    instances.length < static_cast<NSUInteger>(count_) * sizeof(ProjectedInstance))
+    instances.length < static_cast<NSUInteger>(count_) * instance_size)
   {
     error_ = "no complete order, or an instance buffer smaller than the splat count";
     return false;
   }
   const Order & order = orders_[current_];
-  [encoder setComputePipelineState:gather_pipeline_];
+  [encoder setComputePipelineState:surfels_ ? surfel_gather_pipeline_ : gather_pipeline_];
   [encoder setBuffer:drawn_ offset:0 atIndex:0];
   [encoder setBuffer:splats_ offset:0 atIndex:1];
   [encoder setBuffer:order.state offset:0 atIndex:4];

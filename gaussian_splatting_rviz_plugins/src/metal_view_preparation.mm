@@ -82,6 +82,12 @@ public:
     return "Metal";
   }
 
+  bool setSurfels(bool surfels) override
+  {
+    surfels_ = surfels;
+    return true;
+  }
+
   bool configure(
     std::size_t count, std::uint32_t index_count,
     const Ogre::HardwareVertexBufferSharedPtr & instance_buffer,
@@ -99,7 +105,7 @@ public:
         "and a renderable";
       return false;
     }
-    if (!core_->configure(static_cast<std::uint32_t>(count), index_count)) {
+    if (!core_->configure(static_cast<std::uint32_t>(count), index_count, surfels_)) {
       error_ = core_->error();
       return false;
     }
@@ -319,7 +325,7 @@ private:
       return false;
     }
     times_ = times;
-    if (debug_projection_ && debug_frame_++ % 60 == 0) {
+    if (debug_projection_ && !surfels_ && debug_frame_++ % 60 == 0) {
       dumpProjection(projection, instances);
     }
     report_->visible.store(
@@ -387,6 +393,7 @@ private:
   std::shared_ptr<Report> report_;
   bool profiling_ = false;
   bool debug_projection_ = false;
+  bool surfels_ = false;
   std::uint64_t debug_frame_ = 0;
   std::uint32_t recolour_frame_ = 0;
   std::unique_ptr<MetalViewPreparationCore> core_;

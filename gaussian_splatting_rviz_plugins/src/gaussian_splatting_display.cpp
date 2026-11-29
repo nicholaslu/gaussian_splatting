@@ -915,11 +915,12 @@ bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t 
       QString("Unknown primitive type %1.").arg(msg.type));
     return false;
   }
-  if (surfels && !surfelsSupported()) {
+  if (surfels && !surfel_material_) {
     setStatus(
       rviz_common::properties::StatusProperty::Error, "Message",
-      "TYPE_2DGS is drawn only with OpenGL 4.3 GPU preparation, which is not in "
-      "use; see the GPU preparation status.");
+      QString(
+        "TYPE_2DGS needs the material '%1', which was not found; see Ogre.log in "
+        "the directory rviz2 was started from.").arg(kSurfelMaterialName));
     return false;
   }
   if (surfels && msg.rasterize_mode == GaussianSplats::RASTERIZE_MODE_ANTIALIASED) {
@@ -976,8 +977,9 @@ bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t 
 
   // Refused here rather than at createManual(): Metal reports an oversized
   // texture by aborting the process, so there is nothing to catch downstream.
+  // Discs are drawn from projected instances and need no data texture.
   const unsigned int rows = splatDataRows(count);
-  if (rows > kMaxTextureDimension) {
+  if (!surfels && rows > kMaxTextureDimension) {
     setStatus(
       rviz_common::properties::StatusProperty::Error, "Message",
       QString(
@@ -989,7 +991,7 @@ bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t 
 
   // The OpenGL vertex program indexes texels in floats, so past 2^24 texels it
   // reads the wrong record for some splats. Metal indexes in uint and is exact.
-  if (!usesMetalRenderSystem() && count * kTexelsPerSplat > kMaxGlslExactTexels) {
+  if (!surfels && !usesMetalRenderSystem() && count * kTexelsPerSplat > kMaxGlslExactTexels) {
     setStatus(
       rviz_common::properties::StatusProperty::Warn, "Message",
       QString(
@@ -1005,10 +1007,6 @@ bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t 
   return true;
 }
 
-bool GaussianSplattingDisplay::surfelsSupported() const
-{
-  return gpu_view_preparation_ && surfel_material_ && gpu_view_preparation_->supportsSurfels();
-}
 
 void GaussianSplattingDisplay::registerOgreResources()
 {
@@ -1061,7 +1059,6 @@ void GaussianSplattingDisplay::registerOgreResources()
     projected_material_ = projected->clone(material_name_ + "_Projected", true, kResourceGroup);
     projected_material_->load();
   }
-  // Only the OpenGL scripts define it, as only OpenGL 4.3 prepares discs.
   const Ogre::MaterialPtr surfel = Ogre::MaterialManager::getSingleton().getByName(
     kSurfelMaterialName, kResourceGroup);
   if (surfel) {
@@ -1095,6 +1092,7 @@ void GaussianSplattingDisplay::clearMesh()
   std::vector<std::uint64_t>().swap(order_scratch_);
   std::vector<SplatRecord>().swap(records_);
   std::vector<DrawInstance>().swap(draw_instances_);
+  std::vector<ProjectedSurfel>().swap(surfel_instances_);
   std::vector<float>().swap(colours_);
   cull_partitions_.clear();
   message_.reset();
@@ -1143,6 +1141,8 @@ bool GaussianSplattingDisplay::allocateMesh(std::size_t count)
   // GPU preparation writes each instance already projected, so its vertex
   // program only places the corners; the CPU path hands over an index and a
   // colour and leaves the projection to the vertex program, once per vertex.
+  // Discs are the exception: the CPU path projects them too, with the
+  // reference GPU preparation is checked against, and draws them the same way.
   gpu_projected_ = gpu_view_preparation_ != nullptr &&
     (surfels_ ? surfel_material_ : projected_material_);
 
@@ -1151,9 +1151,13 @@ bool GaussianSplattingDisplay::allocateMesh(std::size_t count)
   if (!gpu_projected_) {
     order_.reserve(count);
     order_scratch_.resize(count);
-    draw_instances_.resize(count);
     colours_.assign(count * 3, 0.0f);
-    createSplatDataTexture(count);
+    if (surfels_) {
+      surfel_instances_.resize(count);
+    } else {
+      draw_instances_.resize(count);
+      createSplatDataTexture(count);
+    }
   }
 
   auto * vertex_data = OGRE_NEW Ogre::VertexData();
@@ -1235,16 +1239,6 @@ bool GaussianSplattingDisplay::allocateMesh(std::size_t count)
     !gpu_view_preparation_->configure(
       count, kIndicesPerSplat, instance_buffer_, renderable_.get())))
   {
-    if (surfels_) {
-      // There is no CPU path for discs to fall back to.
-      setStatus(
-        rviz_common::properties::StatusProperty::Error, "Message",
-        QString::fromStdString(
-          "TYPE_2DGS: GPU preparation could not be configured: " +
-          gpu_view_preparation_->error()));
-      clearMesh();
-      return false;
-    }
     setStatus(
       rviz_common::properties::StatusProperty::Warn, "GPU preparation",
       QString::fromStdString(gpu_view_preparation_->error() + "; using CPU fallback"));
@@ -1437,13 +1431,40 @@ void GaussianSplattingDisplay::applyShaderParams()
     "splat_data_size", Ogre::Vector4(width, height, 1.0f / width, 1.0f / height));
 }
 
-void GaussianSplattingDisplay::writeSortedInstances()
+void GaussianSplattingDisplay::writeSortedInstances(const ProjectionParameters & projection)
 {
   if (!instance_buffer_ || !renderable_) {
     return;
   }
 
   const auto gather_start = std::chrono::steady_clock::now();
+  if (surfels_) {
+    // Discs are projected here, by the reference GPU preparation is checked
+    // against, into the stream it writes: one material draws both, and the
+    // box is solved once per disc rather than at every corner.
+    parallelFor(
+      order_.size(), workerCount(order_.size()),
+      [&](std::size_t begin, std::size_t end, std::size_t) {
+        for (std::size_t output = begin; output < end; ++output) {
+          const auto splat = static_cast<std::uint32_t>(order_[output]);
+          projectSurfel(
+            projection, records_[splat], &colours_[splat * 3], surfel_instances_[output]);
+        }
+      });
+    last_gather_ms_ = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - gather_start).count();
+    visible_splat_count_ = order_.size();
+    renderable_->setInstanceCount(visible_splat_count_);
+    const auto upload_start = std::chrono::steady_clock::now();
+    if (visible_splat_count_ > 0) {
+      instance_buffer_->writeData(
+        0, visible_splat_count_ * sizeof(ProjectedSurfel), surfel_instances_.data(), true);
+    }
+    last_instance_upload_ms_ = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - upload_start).count();
+    return;
+  }
+
   // The shader reads the record from the data texture, so only the index and
   // the view-dependent colour move: sixteen bytes per splat, not a whole
   // record. Each worker writes a disjoint range of draw_instances_.
@@ -1546,14 +1567,17 @@ void GaussianSplattingDisplay::sortIndexBuffer()
   // GPU preparation bakes the projection into every instance, so unlike the
   // draw order it has to follow the camera exactly: any change to what the
   // vertex program used to be handed means preparing again.
+  // Discs on the CPU path are projected there, and follow the camera the
+  // same way.
+  const bool projected = gpu_projected_ || surfels_;
   ProjectionParameters projection{};
-  if (gpu_projected_) {
+  if (projected) {
     projection = makeProjectionParameters(camera, sigma_radius);
   }
   if (surfels_) {
     applySurfelShaderParams(projection, camera->getProjectionType() == Ogre::PT_PERSPECTIVE);
   }
-  const bool projection_changed = gpu_projected_ &&
+  const bool projection_changed = projected &&
     std::memcmp(&projection, &last_projection_, sizeof(projection)) != 0;
 
   const bool settings_changed = sort_dirty_ ||
@@ -1772,7 +1796,7 @@ void GaussianSplattingDisplay::sortIndexBuffer()
   last_radix_ms_ = std::chrono::duration<double, std::milli>(
     radix_end - radix_start).count();
 
-  writeSortedInstances();
+  writeSortedInstances(projection);
   last_sort_ms_ = std::chrono::duration<double, std::milli>(
     std::chrono::steady_clock::now() - sort_start).count();
 
@@ -1863,14 +1887,22 @@ void GaussianSplattingDisplay::applySurfelShaderParams(
     return;
   }
   Ogre::Pass * pass = surfel_material_->getTechnique(0)->getPass(0);
-  if (!pass->hasFragmentProgram()) {
-    return;
-  }
   // T_w gives the view depth of a disc point only under perspective, so an
   // orthographic camera skips the per-pixel near test.
-  const Ogre::GpuProgramParametersSharedPtr params = pass->getFragmentProgramParameters();
-  params->setNamedConstant("eps2d", eps2d_);
-  params->setNamedConstant("near_depth", perspective ? projection.near_clip : -1e30f);
+  const float near_depth = perspective ? projection.near_clip : -1e30f;
+  // The GLSL fragment program takes these; the Metal vertex program takes
+  // them and hands them on.
+  for (const bool vertex : {false, true}) {
+    if (vertex ? !pass->hasVertexProgram() : !pass->hasFragmentProgram()) {
+      continue;
+    }
+    const Ogre::GpuProgramParametersSharedPtr params = vertex ?
+      pass->getVertexProgramParameters() : pass->getFragmentProgramParameters();
+    if (params->_findNamedConstantDefinition("near_depth")) {
+      params->setNamedConstant("eps2d", eps2d_);
+      params->setNamedConstant("near_depth", near_depth);
+    }
+  }
 }
 
 void GaussianSplattingDisplay::fallBackToCpuPreparation()
