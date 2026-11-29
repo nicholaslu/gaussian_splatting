@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a 3DGS .ply file as a gaussian_splatting_msgs/GaussianSplats message.
+"""Publish a 3DGS or 2DGS .ply file as a gaussian_splatting_msgs/GaussianSplats message.
 
 The message carries the definitional form of the parameters (linear scales,
 linear opacity, normalised quaternions in ROS order), so this converts out of
@@ -40,41 +40,26 @@ from tf2_ros import StaticTransformBroadcaster
 from gaussian_splatting_msgs.msg import GaussianSplats
 
 
-def load_3dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
-    from gsply import plyread
-
-    data = plyread(path)
-
-    # PLY stores log-scales and logit-opacities; denormalize() applies exp()
-    # and sigmoid(). to_rgb() is deliberately NOT called: the message carries
-    # raw SH coefficients, not RGB.
-    data.denormalize()
-
-    means = np.asarray(data.means, dtype=np.float32)
-    scales = np.asarray(data.scales, dtype=np.float32)
-    quats = np.asarray(data.quats, dtype=np.float32)
-    opacities = np.asarray(data.opacities, dtype=np.float32).reshape(-1)
-    sh0 = np.asarray(data.sh0, dtype=np.float32)
-    shN = np.asarray(data.shN, dtype=np.float32)
-    sh_degree = int(data.get_sh_degree())
-
+def select_splats(arrays, max_splats=None, stride=1):
+    """Every stride-th splat, then at most max_splats of those."""
     if stride > 1:
-        sel = slice(None, None, stride)
-        means, scales, quats = means[sel], scales[sel], quats[sel]
-        opacities, sh0, shN = opacities[sel], sh0[sel], shN[sel]
+        arrays = [a[::stride] for a in arrays]
     if max_splats:
-        n = min(len(means), max_splats)
-        means, scales, quats = means[:n], scales[:n], quats[:n]
-        opacities, sh0, shN = opacities[:n], sh0[:n], shN[:n]
+        arrays = [a[:max_splats] for a in arrays]
+    return arrays
 
-    # gsply returns normalised quaternions in PLY order (w, x, y, z); the
-    # message uses the ROS component order (x, y, z, w).
-    quats = np.roll(quats, -1, axis=1)
 
+def build_message(splat_type, eps2d, means, scales, quats, opacities, sh0, shN,
+                  sh_degree, scale_mult=1.0):
+    """A GaussianSplats message from definitional parameters.
+
+    quats are normalised and in ROS order (x, y, z, w); shN is (N, K-1, 3),
+    coefficient-major, as the message stores it.
+    """
     msg = GaussianSplats()
-    msg.type = GaussianSplats.TYPE_3DGS
+    msg.type = splat_type
     msg.rasterize_mode = GaussianSplats.RASTERIZE_MODE_CLASSIC
-    msg.eps2d = 0.3
+    msg.eps2d = eps2d
     msg.sh_degree = sh_degree
 
     # ROS distributions differ here: Jazzy accepts a numpy float32 array, while
@@ -93,10 +78,154 @@ def load_3dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
     msg.quats = f32(quats)
     msg.opacities = f32(opacities)
     msg.sh_dc = f32(sh0)
+    msg.sh_rest = f32(shN)
+    return msg
+
+
+def load_3dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
+    from gsply import plyread
+
+    data = plyread(path)
+
+    # PLY stores log-scales and logit-opacities; denormalize() applies exp()
+    # and sigmoid(). to_rgb() is deliberately NOT called: the message carries
+    # raw SH coefficients, not RGB.
+    data.denormalize()
+
+    means, scales, quats, opacities, sh0, shN = select_splats(
+        [np.asarray(data.means, dtype=np.float32),
+         np.asarray(data.scales, dtype=np.float32),
+         np.asarray(data.quats, dtype=np.float32),
+         np.asarray(data.opacities, dtype=np.float32).reshape(-1),
+         np.asarray(data.sh0, dtype=np.float32),
+         np.asarray(data.shN, dtype=np.float32)],
+        max_splats, stride)
+
+    # gsply returns normalised quaternions in PLY order (w, x, y, z); the
+    # message uses the ROS component order (x, y, z, w).
+    quats = np.roll(quats, -1, axis=1)
+
     # gsply already returns shN as (N, K-1, 3), which is the coefficient-major
     # layout the message wants, so no transpose is needed here.
-    msg.sh_rest = f32(shN)
+    msg = build_message(
+        GaussianSplats.TYPE_3DGS, 0.3, means, scales, quats, opacities, sh0, shN,
+        int(data.get_sh_degree()), scale_mult)
     return msg, means, opacities
+
+
+PLY_TYPES = {
+    "char": "i1", "int8": "i1", "uchar": "u1", "uint8": "u1",
+    "short": "i2", "int16": "i2", "ushort": "u2", "uint16": "u2",
+    "int": "i4", "int32": "i4", "uint": "u4", "uint32": "u4",
+    "float": "f4", "float32": "f4", "double": "f8", "float64": "f8",
+}
+
+
+def read_ply_vertices(path):
+    """The vertex element of a binary PLY as a numpy structured array.
+
+    Only what splat PLYs use: a binary format and scalar vertex properties.
+    """
+    with open(path, "rb") as f:
+        if f.readline().strip() != b"ply":
+            raise ValueError(f"{path} is not a PLY file")
+        endian, count, fields, element = None, None, [], None
+        while True:
+            line = f.readline()
+            if not line:
+                raise ValueError(f"{path}: PLY header has no end_header")
+            words = line.decode("ascii", "replace").split()
+            if not words or words[0] in ("comment", "obj_info"):
+                continue
+            if words[0] == "format":
+                endian = {"binary_little_endian": "<", "binary_big_endian": ">"}.get(words[1])
+                if endian is None:
+                    raise ValueError(f"{path}: only binary PLY files are supported")
+            elif words[0] == "element":
+                element = words[1]
+                if element == "vertex":
+                    count = int(words[2])
+                elif count is None:
+                    raise ValueError(f"{path}: an element precedes the vertices")
+            elif words[0] == "property" and element == "vertex":
+                if words[1] == "list":
+                    raise ValueError(f"{path}: list properties are not supported")
+                fields.append((words[2], endian + PLY_TYPES[words[1]]))
+            elif words[0] == "end_header":
+                break
+        if count is None:
+            raise ValueError(f"{path}: PLY has no vertex element")
+        return np.fromfile(f, dtype=np.dtype(fields), count=count)
+
+
+def ply_scale_count(path):
+    """How many scale_* properties the PLY's vertices have: 3 for 3DGS, 2 for 2DGS."""
+    with open(path, "rb") as f:
+        header = b""
+        while b"end_header" not in header:
+            line = f.readline()
+            if not line:
+                break
+            header += line
+    return sum(1 for line in header.split(b"\n")
+               if line.startswith(b"property") and line.split()[-1].startswith(b"scale_"))
+
+
+def load_2dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
+    """A PLY written by the 2DGS reference (hbb1/2d-gaussian-splatting).
+
+    The same properties and activations as 3DGS with two scales: exp() of
+    scale_0 and scale_1, sigmoid() of opacity, a normalised (w, x, y, z)
+    quaternion, and f_rest_* channel-major. nx, ny and nz are written as zeros
+    and ignored.
+    """
+    v = read_ply_vertices(path)
+    names = v.dtype.names
+    rest = sorted((n for n in names if n.startswith("f_rest_")),
+                  key=lambda n: int(n.rsplit("_", 1)[1]))
+    coefficients = len(rest) // 3 + 1
+    sh_degree = int(round(np.sqrt(coefficients))) - 1
+    if len(rest) % 3 or (sh_degree + 1) ** 2 != coefficients:
+        raise ValueError(f"{path}: {len(rest)} f_rest properties is not a whole SH degree")
+
+    def stack(keys):
+        return np.stack([np.asarray(v[k], dtype=np.float32) for k in keys], axis=1)
+
+    means, log_scales, rotations, logits, sh0 = select_splats(
+        [stack(["x", "y", "z"]), stack(["scale_0", "scale_1"]),
+         stack(["rot_0", "rot_1", "rot_2", "rot_3"]),
+         np.asarray(v["opacity"], dtype=np.float32),
+         stack(["f_dc_0", "f_dc_1", "f_dc_2"])],
+        max_splats, stride)
+    count = len(means)
+    if rest:
+        (shN,) = select_splats([stack(rest)], max_splats, stride)
+        # Channel-major in the file, (N, 3, K-1); the message wants (N, K-1, 3).
+        shN = shN.reshape(count, 3, coefficients - 1).transpose(0, 2, 1)
+    else:
+        shN = np.zeros((count, 0, 3), dtype=np.float32)
+
+    scales = np.exp(log_scales)
+    opacities = 1.0 / (1.0 + np.exp(-logits))
+    quats = rotations / np.linalg.norm(rotations, axis=1, keepdims=True)
+    quats = np.roll(quats, -1, axis=1)  # (w, x, y, z) -> (x, y, z, w)
+
+    # 0.5 is the 2DGS reference's filter variance (FilterInvSquare = 2); the
+    # message's default, 0.3, is the 3DGS value.
+    msg = build_message(
+        GaussianSplats.TYPE_2DGS, 0.5, means, scales, quats, opacities, sh0, shN,
+        sh_degree, scale_mult)
+    return msg, means, opacities
+
+
+def load_splat_ply(path, max_splats=None, stride=1, scale_mult=1.0):
+    """A 3DGS or 2DGS PLY, told apart by the number of scale properties."""
+    scales = ply_scale_count(path)
+    if scales == 2:
+        return load_2dgs_ply(path, max_splats, stride, scale_mult)
+    if scales == 3:
+        return load_3dgs_ply(path, max_splats, stride, scale_mult)
+    raise ValueError(f"{path}: expected 2 (2DGS) or 3 (3DGS) scale properties, found {scales}")
 
 
 def estimate_ground_transform(
@@ -220,7 +349,7 @@ class GaussianPlyPublisher(Node):
             self.publisher = self.create_publisher(GaussianSplats, args.topic, qos)
         else:
             self.publisher = self.create_publisher(GaussianSplats, args.topic, 1)
-        self.msg, self.means, self.opacities = load_3dgs_ply(
+        self.msg, self.means, self.opacities = load_splat_ply(
             args.ply,
             max_splats=args.max_splats,
             stride=args.stride,
@@ -230,7 +359,8 @@ class GaussianPlyPublisher(Node):
 
         count = len(self.msg.means) // 3
         self.get_logger().info(
-            f"loaded {count} splats from {args.ply} (sh_degree={self.msg.sh_degree})")
+            f"loaded {count} {'2DGS' if self.msg.type == GaussianSplats.TYPE_2DGS else '3DGS'} "
+            f"splats from {args.ply} (sh_degree={self.msg.sh_degree})")
 
         if args.parent_frame:
             self.publish_static_transform(args)
