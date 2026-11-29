@@ -457,4 +457,202 @@ inline void projectSplat(
   out.colour[3] = alpha;
 }
 
+// One 2D Gaussian splat (TYPE_2DGS) projected for drawing. A disc is drawn as
+// a screen-aligned box, and each pixel inside intersects its ray with the
+// disc, as the 2DGS reference rasteriser does; see docs/2dgs_rendering.md.
+// Pixel coordinates put pixel centres on integers, x = (x_ndc + 1) * width / 2
+// - 0.5 and y likewise, upwards: gl_FragCoord less a half.
+struct ProjectedSurfel
+{
+  // Rows T_u, T_v and T_w. For the disc point (u, v), in standard deviations
+  // along its two axes, (T_u, T_v, T_w) . (u, v, 1) are its homogeneous pixel
+  // coordinates, and T_w . (u, v, 1) is its view depth under a perspective
+  // camera.
+  float transform[9];
+  // Where the screen-space filter is centred, in pixels: the centre of the
+  // disc's bounding box at three standard deviations, as in the reference,
+  // which under perspective is not quite the projected centre of the disc.
+  float filter_centre[2];
+  float box_min[2];  // the pixels to draw, inclusive
+  float box_max[2];
+  float depth;       // the centre's normalised device depth
+  float colour[4];   // rgb and opacity
+};
+static_assert(sizeof(ProjectedSurfel) == 80, "five float quadruples");
+
+// The 2DGS reference rasteriser's bounding box of a disc's ellipse out to
+// `cutoff` standard deviations, from the rows of its transform: with
+// t = (k^2, k^2, -1) and d = t . (T_w * T_w), the conic's centre and
+// half-extents. Returns d. The ellipse is bounded only where d < 0; at d >= 0
+// it reaches the plane through the camera and projects to a hyperbola, for
+// which the centre is still defined (d != 0) but the extents are not.
+inline float surfelConic(
+  const float * transform, float cutoff, float centre[2], float half_extent[2])
+{
+  const float * tu = transform;
+  const float * tv = transform + 3;
+  const float * tw = transform + 6;
+  const float kk = cutoff * cutoff;
+  const float d = kk * tw[0] * tw[0] + kk * tw[1] * tw[1] - tw[2] * tw[2];
+  if (d == 0.0f) {
+    return d;
+  }
+  const float f[3] = {kk / d, kk / d, -1.0f / d};
+  centre[0] = f[0] * tu[0] * tw[0] + f[1] * tu[1] * tw[1] + f[2] * tu[2] * tw[2];
+  centre[1] = f[0] * tv[0] * tw[0] + f[1] * tv[1] * tw[1] + f[2] * tv[2] * tw[2];
+  const float hx =
+    centre[0] * centre[0] - (f[0] * tu[0] * tu[0] + f[1] * tu[1] * tu[1] + f[2] * tu[2] * tu[2]);
+  const float hy =
+    centre[1] * centre[1] - (f[0] * tv[0] * tv[0] + f[1] * tv[1] * tv[1] + f[2] * tv[2] * tv[2]);
+  half_extent[0] = std::sqrt(std::max(hx, 1e-4f));
+  half_extent[1] = std::sqrt(std::max(hy, 1e-4f));
+  return d;
+}
+
+// Projects a TYPE_2DGS splat, whose record holds its two scales and a zero
+// third. Returns false for a splat that draws nothing: its centre no farther
+// than near_clip in view depth, an opacity below the cutoff, or a transform
+// with no defined filter centre.
+//
+// Departures from the reference, all deliberate and in
+// docs/2dgs_rendering.md: the near distance is the camera's rather than a
+// fixed 0.2; the box reaches as far as alpha can reach the cutoff, out to
+// Sigma Radius, instead of three standard deviations rounded out to 16-pixel
+// tiles; and a disc whose ellipse reaches the plane through the camera gets
+// the whole viewport rather than the reference's collapsed box.
+inline bool projectSurfel(
+  const ProjectionParameters & q, const SplatRecord & splat, const float colour[3],
+  float near_clip, ProjectedSurfel & out)
+{
+  out = ProjectedSurfel{};
+  const float alpha_cutoff = 1.0f / 255.0f;
+  const float alpha = splat.opacity;
+  if (alpha < alpha_cutoff) {
+    return false;
+  }
+
+  const float x = splat.position[0];
+  const float y = splat.position[1];
+  const float z = splat.position[2];
+  const auto row = [x, y, z](const float * rows, int r) {
+      return rows[r * 4] * x + rows[r * 4 + 1] * y + rows[r * 4 + 2] * z + rows[r * 4 + 3];
+    };
+  // Ogre's cameras look down -z.
+  const float view_depth = -row(q.worldview_rows, 2);
+  const float clip_w = row(q.worldviewproj_rows, 3);
+  if (view_depth <= near_clip || clip_w <= 0.0f) {
+    return false;
+  }
+
+  const float qx = splat.quat[0];
+  const float qy = splat.quat[1];
+  const float qz = splat.quat[2];
+  const float qw = splat.quat[3];
+  // The first two columns of the rotation, scaled: the disc's axes.
+  const float axis_u[3] = {
+    (1.0f - 2.0f * (qy * qy + qz * qz)) * splat.scale[0],
+    2.0f * (qx * qy + qw * qz) * splat.scale[0],
+    2.0f * (qx * qz - qw * qy) * splat.scale[0],
+  };
+  const float axis_v[3] = {
+    2.0f * (qx * qy - qw * qz) * splat.scale[1],
+    (1.0f - 2.0f * (qx * qx + qz * qz)) * splat.scale[1],
+    2.0f * (qy * qz + qw * qx) * splat.scale[1],
+  };
+
+  // World to homogeneous pixels: x_h = x_clip * width / 2 + w_clip * (width / 2
+  // - 0.5), so that x_h / w_h = (x_ndc + 1) * width / 2 - 0.5; y likewise.
+  const float width = q.viewport_size[0];
+  const float height = q.viewport_size[1];
+  const float * clip = q.worldviewproj_rows;
+  float pixel_rows[3][4];
+  for (int c = 0; c < 4; ++c) {
+    pixel_rows[0][c] = 0.5f * width * clip[c] + (0.5f * width - 0.5f) * clip[12 + c];
+    pixel_rows[1][c] = 0.5f * height * clip[4 + c] + (0.5f * height - 0.5f) * clip[12 + c];
+    pixel_rows[2][c] = clip[12 + c];
+  }
+  for (int r = 0; r < 3; ++r) {
+    const float * p = pixel_rows[r];
+    out.transform[r * 3] = p[0] * axis_u[0] + p[1] * axis_u[1] + p[2] * axis_u[2];
+    out.transform[r * 3 + 1] = p[0] * axis_v[0] + p[1] * axis_v[1] + p[2] * axis_v[2];
+    out.transform[r * 3 + 2] = p[0] * x + p[1] * y + p[2] * z + p[3];
+  }
+
+  float reference_extent[2];
+  if (surfelConic(out.transform, 3.0f, out.filter_centre, reference_extent) == 0.0f) {
+    return false;
+  }
+
+  // Alpha reaches the cutoff where rho = 2 ln(alpha / cutoff), and rho is the
+  // smaller of the disc's term and the filter's: the box covers both regions.
+  const float visible_radius =
+    std::min(q.sigma_radius, std::sqrt(2.0f * std::log(alpha / alpha_cutoff)));
+  float centre[2] = {0.0f, 0.0f};
+  float half_extent[2] = {0.0f, 0.0f};
+  if (surfelConic(out.transform, visible_radius, centre, half_extent) < 0.0f) {
+    out.box_min[0] = centre[0] - half_extent[0];
+    out.box_min[1] = centre[1] - half_extent[1];
+    out.box_max[0] = centre[0] + half_extent[0];
+    out.box_max[1] = centre[1] + half_extent[1];
+  } else {
+    out.box_min[0] = -0.5f;
+    out.box_min[1] = -0.5f;
+    out.box_max[0] = width - 0.5f;
+    out.box_max[1] = height - 0.5f;
+  }
+  if (q.eps2d > 0.0f) {
+    const float filter_radius = visible_radius * std::sqrt(q.eps2d);
+    for (int i = 0; i < 2; ++i) {
+      out.box_min[i] = std::min(out.box_min[i], out.filter_centre[i] - filter_radius);
+      out.box_max[i] = std::max(out.box_max[i], out.filter_centre[i] + filter_radius);
+    }
+  }
+
+  out.depth = row(q.worldviewproj_rows, 2) / clip_w;
+  out.colour[0] = colour[0];
+  out.colour[1] = colour[1];
+  out.colour[2] = colour[2];
+  out.colour[3] = alpha;
+  return true;
+}
+
+// The opacity a projected disc gives pixel (x, y), as the 2DGS reference
+// computes it. The pixel's ray meets the disc's plane at (u, v), the cross
+// product of the planes x T_w - T_u and y T_w - T_v, and the screen-space
+// filter of variance eps2d around filter_centre takes over where its value is
+// the larger. Zero where the ray runs parallel to the disc, where the
+// intersection is nearer than near_depth (pass -infinity under an orthographic
+// camera, where T_w gives no depth), or below the alpha cutoff.
+inline float surfelAlpha(
+  const ProjectedSurfel & s, float x, float y, float eps2d, float near_depth)
+{
+  const float * tu = s.transform;
+  const float * tv = s.transform + 3;
+  const float * tw = s.transform + 6;
+  const float k[3] = {x * tw[0] - tu[0], x * tw[1] - tu[1], x * tw[2] - tu[2]};
+  const float l[3] = {y * tw[0] - tv[0], y * tw[1] - tv[1], y * tw[2] - tv[2]};
+  const float p[3] = {
+    k[1] * l[2] - k[2] * l[1],
+    k[2] * l[0] - k[0] * l[2],
+    k[0] * l[1] - k[1] * l[0],
+  };
+  if (p[2] == 0.0f) {
+    return 0.0f;
+  }
+  const float u = p[0] / p[2];
+  const float v = p[1] / p[2];
+  float rho = u * u + v * v;
+  if (eps2d > 0.0f) {
+    const float dx = s.filter_centre[0] - x;
+    const float dy = s.filter_centre[1] - y;
+    rho = std::min(rho, (dx * dx + dy * dy) / eps2d);
+  }
+  const float depth = u * tw[0] + v * tw[1] + tw[2];
+  if (depth < near_depth) {
+    return 0.0f;
+  }
+  const float alpha = std::min(0.99f, s.colour[3] * std::exp(-0.5f * rho));
+  return alpha < 1.0f / 255.0f ? 0.0f : alpha;
+}
+
 }  // namespace gaussian_splatting_rviz_plugins
