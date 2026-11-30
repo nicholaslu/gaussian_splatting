@@ -663,3 +663,141 @@ At 76 s these runs ended at 21.69, 22.78 and 23.50 dB, and rotation errors of 0.
 - **The SfM points are not a fair rival.** COLMAP triangulated them with the true poses, from all 185 frames, including frames not yet received. Even with 20 % kept and noise added, they anchor the map to the true frame. A robot's points would come from its own estimated poses. Some of the points' lead may be that anchor. A fair control would re-triangulate COLMAP's tracks from the jittered poses.
 
 So for a stream the poses have to be right in the first few seconds, before anything is built on them. Later refinement mostly settles the map around what it already has. That argues for tracking that does not lean on the young map, from feature matches or a pose-predicting model, ahead of ReSplat's insertion. It argues less for changing how ReSplat's Gaussians are optimised.
+
+## AnySplat, without poses
+
+The previous section says the poses have to be right before anything is built on them. AnySplat (https://github.com/OpenRobotLab/AnySplat, MIT; one file in it, `src/utils/image.py`, carries Naver's CC BY-NC-SA 4.0 header) predicts poses, intrinsics and Gaussians from images alone. It uses a VGGT backbone and a 2.94 GB checkpoint. It was tried on Garden on Shannon's RTX 4090, in an environment of its own (torch 2.7, xformers 0.0.30, gsplat 1.5.3).
+
+The input images were resized to 448 rows. They were either centre-cropped to 448 x 448, as AnySplat is trained, or kept at the full 686 x 448. The views were training frames only, either consecutive from the start of the sequence or spread evenly over it.
+
+To score the poses, the method took the rotation that best fits all the camera rotations, then the scale and translation that best fit the centres. It then reported each view's rotation error and centre error, and AnySplat's focal length against COLMAP's.
+
+To score the Gaussians, they were moved into the COLMAP frame by the same similarity. They were drawn for the held-out frames among the input views at 1297 x 840. Each held-out pose was first fitted to the frozen Gaussians for 100 steps.
+
+AnySplat's Gaussians are drawn as it was trained: gsplat's classic mode, eps2d 0.3, a white background. Drawn the online map's way (antialiased, eps2d 0.1), its many small Gaussians lose 6 dB. With these settings, AnySplat's own decoder and this drawing agree: 21.85 dB on the 8 consecutive square inputs. Dropping its fourth SH degree, which the map does not hold, costs 0.01 dB. ReSplat is given the COLMAP poses and drawn as the online map draws it.
+
+| views | input | time | peak memory | Gaussians | rotation error (max) | focal vs COLMAP | inputs, own poses | held-out | ReSplat held-out |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 consecutive | 448 x 448 | 390 ms | 6.7 GB | 1.30 M | 0.67 deg (1.21) | 0.85 | 22.41 | 12.12 | 20.62 |
+| 8 consecutive | 686 x 448 | 659 ms | 8.8 GB | 1.84 M | 0.48 deg (1.26) | 1.22 | 17.98 | 13.28 | 20.62 |
+| 16 consecutive | 448 x 448 | 921 ms | 9.3 GB | 2.51 M | 1.28 deg (2.03) | 0.87 | 21.77 | 13.11 | 22.30 |
+| 16 consecutive | 686 x 448 | 1,666 ms | 12.7 GB | 3.83 M | 0.45 deg (0.90) | 1.27 | 16.86 | 14.92 | 22.30 |
+| 32 consecutive | 448 x 448 | 2,216 ms | 15.6 GB | 4.72 M | 1.84 deg (2.56) | 0.88 | 20.96 | 13.49 | 21.52 |
+| 8 spread | 448 x 448 | 389 ms | 6.7 GB | 1.29 M | 2.24 deg (3.33) | 0.84 | 23.09 | 10.71 | 19.08 |
+| 16 spread | 448 x 448 | 921 ms | 9.3 GB | 2.51 M | 2.50 deg (4.06) | 0.84 | 21.66 | 12.78 | 21.05 |
+| 16 spread | 686 x 448 | 1,643 ms | 12.8 GB | 4.02 M | 1.53 deg (2.64) | 1.22 | 18.35 | 14.36 | 21.05 |
+| 32 spread | 448 x 448 | 2,218 ms | 15.5 GB | 4.59 M | 2.62 deg (4.33) | 0.85 | 20.88 | 14.34 | 22.00 |
+
+The PSNR columns are in dB. "Inputs, own poses" draws the input views at AnySplat's own poses and intrinsics, against the 448-row images it was given. "Held-out" is the whole frame; within the columns of AnySplat's crop it is 1 to 2 dB higher for the square inputs. A consecutive window holds 1 to 4 held-out views; a spread set holds all 24.
+
+- **The poses are far from what the map needs.** The error is 0.45 to 2.6 deg against the 0.1 deg that the online map reached with the SfM points. It grows with the spread of the views and, for consecutive square windows, with their number. The focal length is off by 12 to 27 %, which no rigid or similar motion can absorb. Under 0.5 deg of jitter the map already lost 2 to 3 dB.
+- **The reconstruction is weaker than ReSplat's.** Even its own input views come back at only 21 to 23 dB. In the COLMAP frame the held-out views reach 11 to 15 dB. Drawing them with AnySplat's focal lengths changes that by -0.3 to +1.3 dB. ReSplat, from the true poses, reaches 19 to 22 dB on the same views.
+- **Wide input is out of its training.** At 686 x 448 the poses improve, but the input views lose about 4 dB.
+- **It is heavy.** AnySplat gives about one Gaussian per pixel (80 % remain after voxel fusion): 1.3 M for 8 views, about 20 times ReSplat's. Each call takes 0.4 to 2.2 s. On 24 GB, 64 square views or 32 wide views run out of memory.
+
+This scoring is not AnySplat's own protocol, which predicts the target views' poses with the network. Here everything is judged in COLMAP's frame, with COLMAP's intrinsics, because a robot's map lives in its own frame with calibrated intrinsics. On that measure, AnySplat is no replacement for a tracker. Its poses could at most start a bundle adjustment. For poses accurate to a tenth of a degree, a visual odometry or SLAM front end is still needed, with ReSplat placing Gaussians from its poses.
+
+## A SLAM front end: DROID-SLAM
+
+AnySplat cannot give the poses, so the next test uses a tracker. DROID-SLAM (https://github.com/princeton-vl/DROID-SLAM, BSD-3-Clause, `droid.pth`, 16 MB) is monocular and uses the calibrated intrinsics. It was built on Shannon in an environment of its own, with torch 2.7 and its CUDA extensions compiled by CUDA 12.4 for sm_89.
+
+It tracked Garden's frames in capture order at 544 x 352 with its default settings.
+
+At first it was given only the streamed frames. Its frame-to-frame rotation was then right to a median 0.02 deg (90 % under 0.05 deg). But leaving out held-out frame 152 makes one step of 31.7 deg, and DROID lost track there: the whole trajectory was 17 deg off.
+
+Garden is a set of photographs about 12 deg apart, much sparser than a robot's video. A robot's tracker sees every image, so DROID was given all 185 frames, and only the streamed ones are scored.
+
+| moment | rotation error | max | centre error |
+|---|---|---|---|
+| when each frame first had a pose (online) | 0.260 deg | 2.94 deg | 0.0885 units |
+| after `terminate()`: global bundle adjustment (offline, 20 s) | 0.032 deg | 0.076 deg | 0.0047 units |
+| (0.5 deg jitter, earlier sections) | 0.80 deg | | 0.039 units |
+
+Each frame's pose was available within a frame of its arrival, apart from the 8-frame warmup. Tracking took 54 ms a frame. Its online error is drift, correlated along the path, not independent per frame. Over the 360 deg orbit it builds up in position more than in rotation. The global bundle adjustment removes it.
+
+The online map then used these poses in place of COLMAP's, for the held-out frames as well (10 Hz, ReSplat asynchronous, as before). DROID ran first, so the map had the GPU to itself. On one GPU, tracking at 10 Hz would take about half of it.
+
+| init | poses | 8 s | 16 s | 40 s | 76 s | rotation error at 76 s | centre error at 76 s |
+|---|---|---|---|---|---|---|---|
+| ReSplat | exact | 20.09 | 21.95 | 23.78 | 24.69 | | |
+| ReSplat | DROID after global BA | 20.88 | 22.02 | 23.42 | **24.35** | 0.031 deg | 0.0046 |
+| ReSplat | DROID online | 19.58 | 20.35 | 20.49 | 21.01 | 0.259 deg | 0.0884 |
+| ReSplat | DROID online, optimised with the map | 19.78 | 20.36 | 21.57 | **22.33** | 0.251 deg | 0.0611 |
+| SfM points | DROID online, optimised with the map | 19.26 | 20.57 | 21.33 | 22.54 | 0.167 deg | 0.0333 |
+| ReSplat | 0.5 deg jitter, optimised | 18.66 | 19.87 | 20.69 | 21.69 | 0.320 deg | 0.0241 |
+| SfM points | 0.5 deg jitter, optimised | 19.37 | 21.14 | 22.01 | 23.50 | 0.100 deg | 0.0270 |
+
+The final column is the end-of-run PSNR; the others are the scores at those times.
+
+- **With bundle-adjusted poses, the map is as good as with exact ones.** DROID's globally adjusted poses bring ReSplat's map to 24.35 dB, 0.3 dB short of exact poses.
+- **With DROID's online poses, the map lands between.** It reaches 22.3 dB, 0.6 dB above the 0.5 deg jitter. Optimising the poses with the map is worth 1.3 dB. It mostly corrects position (0.088 to 0.061) and barely moves rotation (0.26 to 0.25 deg).
+- **The SfM points' lead mostly goes.** Under jitter they led ReSplat by 1.8 dB. Under DROID's drift they lead by 0.2 dB: a map anchored to the true frame by COLMAP's points fits poorly to a drifting trajectory.
+
+What closes the gap is DROID's own bundle adjustment, not the map's pose optimisation. So the online map should take a SLAM back end's corrected poses as they come: DROID's asynchronous mode runs global adjustment beside tracking. When a keyframe's pose moves, the Gaussians built from it should move rigidly with it. The per-call chunk tags already record which ReSplat call built each Gaussian. Rebuilding with ReSplat was tried above and lost 1.7 dB.
+
+### Taking the tracker's corrections as they come
+
+DROID-SLAM also has an asynchronous mode, `DroidAsync`. A second process runs the global adjustment on its own copy of the keyframes (`video2`) while the frontend tracks.
+
+- It starts once there are 32 keyframes.
+- Each round, it brings the frontend's newer poses into its own frame by the motion that best fits about nine keyframes they share. It then adjusts everything for 8 iterations.
+- It pauses 10 s between rounds.
+- Its results are not written back to the frontend.
+
+Here it ran on the same GPU as the frontend. All 185 frames were handed to it at 10 Hz by the wall clock, and both copies' keyframe poses were recorded after every frame.
+
+At each moment, a frame's best pose is the backend's where it has the frame. Otherwise it is the frontend's, carried into the backend's frame by a similarity fitted to their shared keyframes. Each moment's set of poses is fitted to COLMAP separately, so the errors show how consistent the frames seen so far are with each other:
+
+| backend pause | tracking | rotation error, all frames so far | frames the backend has not reached |
+|---|---|---|---|
+| 10 s (DROID's) | 76 ms a frame | 0.06 to 0.18 deg; it builds up between rounds | 0.13 to 0.31 deg |
+| 1 s | 79 ms a frame | 0.03 to 0.06 deg (one moment at 0.21) | 0.09 to 0.17 deg |
+
+With a 1 s pause the backend is 1 to 2 s behind the frontend. Online, it then holds the poses almost as well as the offline adjustment (0.03 deg). With the backend beside it, tracking takes 79 ms a frame instead of 54, still within 10 Hz. With the 1 s pause, `terminate()`'s last backend round failed (a reshape of an empty tensor). Only the online record is used here.
+
+That record, with the 1 s pause, was replayed into the online map with `online_splat_map.py --pose-stream`. The poses were moved into COLMAP's frame by one similarity, fitted to the last moment; this sets the units and gauge once. Each frame arrives when DROID first has a pose for it, which spreads the stream over 19 s instead of 16.
+
+DROID gives a pose online only to keyframes. Three frames were not kept as keyframes, and one of them never had a pose, so the map is given 160 frames. A neighbour's pose is no stand-in on Garden, whose photographs are about 12 deg apart: it was up to 10 deg off.
+
+Four variants were run:
+
+- **at arrival:** each frame keeps its first pose;
+- **live** (`--pose-stream-live`): each later change of a pose is applied as it comes;
+- **live, follow** (`--pose-follow`): the Gaussians built from a frame's view move rigidly with that frame's correction. Each Gaussian carries its source frame, and gsplat's densification copies it. Gaussians from a ReSplat call that finishes after its poses changed are moved from the sent poses to the current ones;
+- **live, follow, pose-opt:** the same, with the map's own pose optimisation.
+
+The corrections reached 1.5 deg early in the stream and about 0.9 deg later. Their causes are the backend's catching up and its rounds, the loop closing at about 19 s, and the end of the stream.
+
+| poses | 8 s | 16 s | 24 s | 40 s | end (79 s) | rotation error at the end | centre error at the end |
+|---|---|---|---|---|---|---|---|
+| exact (16 s stream) | 20.09 | 21.95 | 22.71 | 23.78 | 24.69 | | |
+| DROID after global BA, offline (16 s stream) | 20.88 | 22.02 | 22.77 | 23.42 | 24.35 | 0.031 deg | 0.0046 |
+| DROID online, at arrival | 18.27 | 19.43 | 19.75 | 19.71 | 19.96 | 0.240 deg | 0.1514 |
+| DROID online, live | 18.57 | 20.42 | 21.67 | 22.30 | **23.38 / 23.43** | 0.047 deg | 0.0066 |
+| DROID online, live, follow | 18.82 | 20.05 | 21.43 | 22.30 | 23.24 / 23.17 | 0.047 deg | 0.0066 |
+| DROID online, live, follow, pose-opt | 19.06 | 19.99 | 20.85 | 21.56 | 22.66 | 0.216 deg | 0.0607 |
+
+The PSNR columns are in dB. Where the end column gives two figures, the run was repeated.
+
+- **Taking the backend's corrections is what counts: +3.4 dB.** The map ends 1.0 dB short of the offline poses and 1.3 dB short of exact ones. Most of that is the first seconds. The backend starts only after 32 keyframes, and the map's beginnings are built on the frontend's poses: at 8 s the map is 2.3 dB behind the offline run, and the map keeps what it was built on.
+- **Moving the Gaussians with their frame does not help: 0.2 dB worse, in both repeats.** A Gaussian is seen and optimised from many views once it is in the map. Moving it with the one view it came from tears the map where neighbouring frames move differently. Re-optimising it from its new views does better.
+- **The map's own pose optimisation now hurts: -0.5 dB against the same run without it.** It pulls the poses away from DROID's (rotation 0.05 to 0.22 deg). Its corrections are kept in each camera's frame while the tracker moves the base under them.
+
+So on Garden the arrangement that works is a SLAM backend running often beside tracking, its poses given to the map as they change, and the map left to re-fit. These runs did not yet share the GPU between DROID and the map.
+
+### Correction: drawing from the newest frames only while the stream lasts
+
+Every run above drew half of its steps (`--recent-fraction 0.5`) from the 8 newest frames. That share is meant to fit new views soon after they arrive, but it carried on after the last frame. In the 60 s tail, the last 8 frames took half the steps and the other 150 shared the rest.
+
+`online_splat_map.py` now draws every received frame alike once the stream has ended. The comparisons above are between runs with the same sampling, so they stand, but their absolute figures are low by 0.2 to 0.8 dB. Four of the runs were repeated with the correction:
+
+| init | poses | 8 s | 16 s | 24 s | 40 s | end, before | end, corrected |
+|---|---|---|---|---|---|---|---|
+| ReSplat | exact | 20.89 | 22.22 | 23.20 | 23.49 | 24.69 | **24.90** |
+| SfM points (20 %, noisy) | exact | 20.53 | 21.95 | 22.51 | 23.65 | 24.08 | **24.48** |
+| ReSplat | DROID after global BA, offline | 20.79 | 22.00 | 23.01 | 23.75 | 24.35 | **24.79** |
+| ReSplat | DROID online, live corrections | 18.57 | 20.36 | 22.11 | 22.96 | 23.38 / 23.43 | **24.23** |
+
+The 8 s to 40 s columns are the corrected runs. Those before 16 s ran the same code as before (the stream lasts 16 to 19 s), so their differences from the earlier tables show the run-to-run spread: up to 0.8 dB at 8 s, where it depends on when the asynchronous ReSplat calls land.
+
+The online DROID run gains the most, 0.8 dB. Its poses are corrected after the frames were first fitted, and the tail now re-fits every frame on its final pose, not only the last 8. It now ends 0.67 dB below exact poses and 0.56 dB below DROID's offline adjustment.
