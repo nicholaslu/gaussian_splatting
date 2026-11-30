@@ -25,11 +25,24 @@ the map in one of two ways (--init):
 
 --sparse-keep and --sparse-noise thin and perturb the COLMAP points, and
 --pose-noise-deg and --pose-noise-trans jitter every pose (training, scoring
-and ReSplat alike), for conditions closer to a robot's.
+and ReSplat alike), for conditions closer to a robot's. --poses instead takes
+the poses of the frames it covers from a tracker's output, an .npz with
+`frames` and camera-to-world `c2w` already in the COLMAP frame; frames it
+does not cover (the held-out ones, say) keep COLMAP's.
 
-With --fps 0 every frame is there from the start, which is ordinary offline
-3DGS training (with --recent-fraction 0): the reference the online map should
-approach. Densification is gsplat's 3DGS strategy, which stops growing at
+--pose-stream replays a tracker's poses as they changed: an .npz with the
+moments `snap_t` (seconds) and `poses` [moments, frames, 4, 4], every
+frame's best camera-to-world pose at that moment (NaN before it had one).
+Frames arrive when they first have a pose, in that order. With
+--pose-stream-live each later change is applied as it comes, and with
+--pose-follow the Gaussians built from a frame (each carries its source
+frame) move rigidly with it; otherwise frames keep their first pose.
+
+While frames are still arriving, --recent-fraction of the steps are drawn
+from the --recent newest frames, so that a new view is fitted soon after it
+comes; once the last frame is in, every received frame is drawn alike. With
+--fps 0 every frame is there from the start, so this is ordinary offline 3DGS
+training: the reference the online map should approach. Densification is gsplat's 3DGS strategy, which stops growing at
 --max-gaussians so that the iteration rate holds up.
 
 Every --test-every'th frame is held out. Every --eval-every seconds the map is
@@ -145,6 +158,19 @@ def read_points3d(path):
             f.seek(8 * track, os.SEEK_CUR)
             points[pid] = ((x, y, z), (r, g, b))
     return points
+
+
+TAGS = ("chunk", "source")  # per-Gaussian labels kept with the parameters, not trained
+
+
+def quat_multiply(a, b):
+    """Hamilton product of wxyz quaternions."""
+    aw, ax, ay, az = a.unbind(-1)
+    bw, bx, by, bz = b.unbind(-1)
+    return torch.stack([aw * bw - ax * bx - ay * by - az * bz,
+                        aw * bx + ax * bw + ay * bz - az * by,
+                        aw * by - ax * bz + ay * bw + az * bx,
+                        aw * bz + ax * by - ay * bx + az * bw], -1)
 
 
 def matrix_to_quat_wxyz(m):
@@ -363,6 +389,27 @@ class OnlineMap:
                 args.pose_noise_trans * self.scene_scale)
             print(f"poses jittered by {args.pose_noise_deg} deg and "
                   f"{args.pose_noise_trans * self.scene_scale:.3f} units (1 sigma)")
+        if getattr(args, "poses", ""):  # scripts building their own Namespace omit it
+            z = np.load(args.poses)
+            self.c2w[torch.as_tensor(z["frames"]).long()] = torch.as_tensor(z["c2w"]).float()
+            print(f"poses of {len(z['frames'])} frames from {args.poses}")
+        self.pose_stream = None
+        if getattr(args, "pose_stream", ""):
+            z = np.load(args.pose_stream)
+            self.ps_t = z["snap_t"].astype(np.float64)
+            self.ps_poses = torch.as_tensor(z["poses"])
+            posed = torch.isfinite(self.ps_poses[:, :, 0, 0])
+            self.ps_first = {}
+            for f in range(n):
+                k = torch.nonzero(posed[:, f])
+                if len(k):
+                    k = int(k[0])
+                    self.ps_first[f] = float(self.ps_t[k])
+                    self.c2w[f] = self.ps_poses[k, f]
+            self.ps_applied = -1
+            self.pose_stream = True
+            print(f"pose stream of {len(self.ps_t)} moments from {args.pose_stream}; "
+                  f"{len(self.ps_first)} frames posed")
         # The tracker's poses. With --pose-opt each received frame but the
         # first gets a correction, a rotation and a translation in its own
         # camera frame, optimised with the map; the first frame fixes the
@@ -401,6 +448,7 @@ class OnlineMap:
             prune_scale3d=args.prune_scale3d, max_gaussians=args.max_gaussians)
         self.strategy_state = self.strategy.initialize_state(scene_scale=self.scene_scale)
         self.received = []
+        self.streaming = True  # frames still to come
         self.step = 0
         self.lock = threading.Lock()  # guards the parameters against the publisher
 
@@ -476,10 +524,22 @@ class OnlineMap:
         return added, ms
 
     @torch.no_grad()
-    def insert_resplat(self, g, window, new_frames, chunk):
-        """Add each new view's Gaussians where the map, seen from it, is thin."""
+    def insert_resplat(self, g, window, new_frames, chunk, sent=None):
+        """Add each new view's Gaussians where the map, seen from it, is thin.
+
+        `sent`: the poses ReSplat was given, if they may have changed since
+        (an asynchronous call under --pose-stream-live); each view's
+        Gaussians are then moved from its sent pose to its current one.
+        """
         a = self.args
         per_view = g["means"].shape[0] // len(window)
+        source = torch.repeat_interleave(
+            torch.as_tensor(window, dtype=torch.float32, device=self.device), per_view)
+        if sent is not None:
+            current = torch.stack([self.pose(f).detach() for f in window])
+            moves = current @ torch.linalg.inv(sent.to(self.device))
+            g = self.moved(g, moves, torch.repeat_interleave(
+                torch.arange(len(window), device=self.device), per_view))
         h, w = self.ff_shape
         gh, gw = h // 4, w // 4
         assert per_view == gh * gw, (per_view, gh, gw)
@@ -500,7 +560,19 @@ class OnlineMap:
             error = (image.clamp(0, 1) - self.ff_cells[frame].to(self.device).permute(1, 2, 0)
                      ).abs().mean(-1)
             keep[rows] = ((alpha < a.alpha_threshold) | (error > a.error_threshold)).reshape(-1)
-        return self.append({k: v[keep] for k, v in g.items()}, chunk=chunk)
+        return self.append({k: v[keep] for k, v in g.items()}, chunk=chunk,
+                           source=source[keep])
+
+    @staticmethod
+    def moved(g, moves, index):
+        """Gaussians `g` moved rigidly, each by moves[index] (4x4). The SH
+        coefficients are left as they are: the moves are fractions of a
+        degree."""
+        r, t = moves[index, :3, :3], moves[index, :3, 3]
+        out = dict(g)
+        out["means"] = (r @ g["means"][..., None])[..., 0] + t
+        out["quats"] = quat_multiply(matrix_to_quat_wxyz(r), g["quats"])
+        return out
 
     def submit_resplat(self, new_frames):
         """--ff-async: ask the ReSplat process for the latest frames, on the
@@ -510,8 +582,9 @@ class OnlineMap:
         chunk = len(self.ff_calls)
         self.ff_calls.append({"window": list(window), "views": sorted(new_frames),
                               "refreshed": False})
-        self.ff_requests.put((list(window), self.ff_poses(window).numpy()))
-        self.ff_pending = (window, set(new_frames), chunk)
+        sent = self.ff_poses(window)
+        self.ff_requests.put((list(window), sent.numpy()))
+        self.ff_pending = (window, set(new_frames), chunk, sent)
 
     def finish_resplat(self, wait=False):
         """Insert a finished ReSplat call; (chunk, added, ms) or None."""
@@ -521,10 +594,11 @@ class OnlineMap:
             arrays, ms = self.ff_results.get(block=wait)
         except queue.Empty:
             return None
-        window, new_frames, chunk = self.ff_pending
+        window, new_frames, chunk, sent = self.ff_pending
         self.ff_pending = None
         g = {k: torch.from_numpy(v).to(self.device) for k, v in arrays.items()}
-        added = self.insert_resplat(g, window, new_frames, chunk)
+        live = self.pose_stream and self.args.pose_stream_live and not self.args.ff_oracle_poses
+        added = self.insert_resplat(g, window, new_frames, chunk, sent=sent if live else None)
         self.ff_times.append(ms)
         return chunk, added, ms
 
@@ -620,17 +694,21 @@ class OnlineMap:
                 "opacities": 5e-2, "sh0": 2.5e-3, "shN": 2.5e-3 / 20}
 
     @torch.no_grad()
-    def append(self, new, chunk=-1):
+    def append(self, new, chunk=-1, source=None):
         n = new["means"].shape[0]
         if n == 0:
             return 0
-        # Which ReSplat call each Gaussian came from (-1: none). gsplat's
-        # densification copies it to split and cloned Gaussians.
-        new = dict(new, chunk=torch.full((n,), float(chunk), device=self.device))
+        # Which ReSplat call each Gaussian came from (-1: none), and from which
+        # frame's view (-1: none). gsplat's densification copies both to split
+        # and cloned Gaussians.
+        if source is None:
+            source = torch.full((n,), -1.0, device=self.device)
+        new = dict(new, chunk=torch.full((n,), float(chunk), device=self.device),
+                   source=source.float().to(self.device))
         with self.lock:
             if self.params is None:
                 self.params = torch.nn.ParameterDict(
-                    {k: torch.nn.Parameter(v.contiguous(), requires_grad=(k != "chunk"))
+                    {k: torch.nn.Parameter(v.contiguous(), requires_grad=k not in TAGS)
                      for k, v in new.items()})
                 adam = SelectiveAdam if self.args.selective_adam else torch.optim.Adam
                 self.optimizers = {
@@ -704,6 +782,37 @@ class OnlineMap:
         self.fit_pose(frame, delta, steps // 4 if warm else steps)
         self.test_delta[frame] = delta.detach()
 
+    @torch.no_grad()
+    def apply_pose_stream(self, now):
+        """--pose-stream-live: take the tracker's poses as of `now`. Returns
+        (frames moved, largest rotation change in degrees) or None."""
+        k = int(np.searchsorted(self.ps_t, now, side="right")) - 1
+        if k <= self.ps_applied:
+            return None
+        self.ps_applied = k
+        new = self.ps_poses[k].to(self.device)
+        ok = torch.isfinite(new[:, 0, 0])
+        old = self.c2w_dev
+        moves = torch.eye(4, device=self.device).repeat(len(old), 1, 1)
+        moves[ok] = new[ok] @ torch.linalg.inv(old[ok])
+        angle = rotation_angle_deg(moves[:, :3, :3])
+        changed = ok & ((angle > 1e-4) | (moves[:, :3, 3].norm(dim=-1) > 1e-6 * self.scene_scale))
+        if not bool(changed.any()):
+            return None
+        with self.lock:
+            if self.args.pose_follow and self.params is not None:
+                source = self.params["source"].long()
+                hit = source >= 0
+                hit[hit.clone()] = changed[source[hit]]
+                if bool(hit.any()):
+                    g = {k: self.params[k][hit] for k in ("means", "quats")}
+                    g = self.moved(g, moves, source[hit])
+                    self.params["means"][hit] = g["means"]
+                    self.params["quats"][hit] = g["quats"]
+            # A correction (--pose-opt) stays as it was, in the camera's frame.
+            self.c2w_dev = torch.where(changed[:, None, None], new, old)
+        return int(changed.sum()), float(angle[changed].max())
+
     def track(self, frame):
         """Fit a newly received frame's pose to the map as it stands, before
         anything is built from it, as a SLAM system's tracking does."""
@@ -757,7 +866,10 @@ class OnlineMap:
     def train_step(self):
         a = self.args
         recent = self.received[-a.recent:]
-        pool = recent if (np.random.rand() < a.recent_fraction) else self.received
+        # Only while the stream lasts: after it, the newest frames are no
+        # newer than the rest.
+        share = a.recent_fraction if self.streaming else 0.0
+        pool = recent if (np.random.rand() < share) else self.received
         frame = pool[np.random.randint(len(pool))]
         delta = self.pose_delta.get(frame) if self.step >= a.pose_opt_start else None
         packed = a.packed and delta is None  # see fit_pose
@@ -848,6 +960,11 @@ class OnlineMap:
         clock = Clock()
         stream = list(self.train)
         arrival = [0.0 if a.fps <= 0 else k / a.fps for k in range(len(stream))]
+        if self.pose_stream:
+            # Frames come when the tracker first has a pose for them.
+            stream = sorted((f for f in self.train if f in self.ps_first),
+                            key=lambda f: (self.ps_first[f], f))
+            arrival = [self.ps_first[f] for f in stream]
         end = arrival[-1] + a.tail
         pending = []
         next_eval = 0.0
@@ -867,6 +984,11 @@ class OnlineMap:
                     self.random_insert(frame)
                 if not stream:
                     break
+            self.streaming = bool(stream)
+            if self.pose_stream and a.pose_stream_live:
+                moved = self.apply_pose_stream(now)
+                if moved and moved[1] > 0.05:
+                    print(f"[{now:6.1f} s] tracker moved {moved[0]} poses, up to {moved[1]:.3f} deg")
             if a.init == "feedforward" and a.ff_async:
                 done = self.finish_resplat()
                 if done:
@@ -1053,6 +1175,15 @@ def main():
                         help="rotation jitter per pose, degrees, 1 sigma per axis")
     parser.add_argument("--pose-noise-trans", type=float, default=0.0,
                         help="translation jitter per pose, a fraction of the scene scale")
+    parser.add_argument("--poses", default="",
+                        help="an .npz of frames and camera-to-world c2w (COLMAP frame) "
+                             "to use in place of those frames' COLMAP poses")
+    parser.add_argument("--pose-stream", default="",
+                        help="an .npz of a tracker's poses over time (snap_t, poses)")
+    parser.add_argument("--pose-stream-live", action="store_true",
+                        help="apply the tracker's later corrections as they come")
+    parser.add_argument("--pose-follow", action="store_true",
+                        help="move each frame's Gaussians with its pose corrections")
     parser.add_argument("--pose-opt", action="store_true",
                         help="optimise each received frame's pose with the map")
     parser.add_argument("--pose-lr", type=float, default=1e-3,
@@ -1083,7 +1214,8 @@ def main():
     parser.add_argument("--eval-every", type=float, default=10.0, help="seconds")
     parser.add_argument("--recent", type=int, default=8)
     parser.add_argument("--recent-fraction", type=float, default=0.5,
-                        help="share of steps drawn from the --recent newest frames")
+                        help="share of steps drawn from the --recent newest frames, while "
+                             "frames are still arriving")
     parser.add_argument("--eps2d", type=float, default=0.1)
     parser.add_argument("--packed", action="store_true",
                         help="gsplat's packed rasterisation: only visible Gaussians' gradients")
