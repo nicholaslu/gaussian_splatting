@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <string>
@@ -62,6 +63,9 @@ public:
   // with no display update at all. frameStarted() precedes every render target
   // update of every frame, with the camera already where it will be drawn.
   bool frameStarted(const Ogre::FrameEvent & event) override;
+  // After every render target of the frame has been drawn, before the swap:
+  // where a message's content counts as drawn for the message timing.
+  bool frameRenderingQueued(const Ogre::FrameEvent & event) override;
 
 private:
   using GaussianSplats = gaussian_splatting_msgs::msg::GaussianSplats;
@@ -168,6 +172,30 @@ private:
   std::chrono::steady_clock::time_point last_offscreen_draw_;
   std::deque<std::chrono::steady_clock::time_point> recent_offscreen_draws_;
   double last_upload_ms_ = 0.0;
+
+  // Message timing, for streaming sources such as feed-forward models. Times
+  // are measured from header.stamp on the system clock, so they include the
+  // transport and the wait in RViz's queues, and are only meaningful when the
+  // publisher stamps with the time it published (and, across machines, when
+  // the clocks agree). A message counts as drawn when the first frame that
+  // draws it has been encoded, not when the GPU finishes it.
+  struct MessageTiming
+  {
+    std::int64_t stamp_ns = 0;
+    std::size_t count = 0;
+    double arrival_ms = 0.0;     // stamp to processMessage()
+    double processing_ms = 0.0;  // processMessage() itself
+    double drawn_ms = -1.0;      // stamp to drawn; -1 if superseded first
+    std::chrono::steady_clock::time_point at;
+  };
+  void recordMessageTiming(const MessageTiming & timing);
+  void updateMessageTimingStatus();
+  bool message_undrawn_ = false;
+  bool message_drawn_this_frame_ = false;
+  MessageTiming undrawn_message_;
+  std::deque<MessageTiming> recent_message_timings_;
+  // GSPLAT_TIMING_LOG names a CSV file that gets a row per message.
+  std::FILE * timing_log_ = nullptr;
   double last_sort_ms_ = 0.0;
   double last_setup_ms_ = 0.0;
   double last_cull_sh_ms_ = 0.0;

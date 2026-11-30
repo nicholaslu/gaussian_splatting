@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
@@ -656,6 +657,10 @@ GaussianSplattingDisplay::~GaussianSplattingDisplay()
   if (Ogre::Root * root = Ogre::Root::getSingletonPtr()) {
     root->removeFrameListener(this);
   }
+  if (timing_log_) {
+    std::fclose(timing_log_);
+    timing_log_ = nullptr;
+  }
   destroyRenderTarget();
 
   if (depth_scheme_resolver_) {
@@ -737,6 +742,17 @@ void GaussianSplattingDisplay::onInitialize()
     depth_scheme_resolver_.get(), kDepthMaterialScheme);
   splat_node_ = scene_manager_->getRootSceneNode()->createChildSceneNode();
   Ogre::Root::getSingleton().addFrameListener(this);
+
+  if (const char * path = std::getenv("GSPLAT_TIMING_LOG")) {
+    timing_log_ = std::fopen(path, "w");
+    if (timing_log_) {
+      std::fprintf(timing_log_, "stamp_ns,count,arrival_ms,processing_ms,drawn_ms\n");
+    } else {
+      RCLCPP_WARN(
+        rclcpp::get_logger("gaussian_splatting_rviz_plugins"),
+        "GSPLAT_TIMING_LOG: cannot open %s", path);
+    }
+  }
 }
 
 void GaussianSplattingDisplay::reset()
@@ -748,6 +764,7 @@ void GaussianSplattingDisplay::reset()
 void GaussianSplattingDisplay::update(float wall_dt, float ros_dt)
 {
   rviz_common::MessageFilterDisplay<GaussianSplats>::update(wall_dt, ros_dt);
+  updateMessageTimingStatus();
   if (resubscribe_pending_) {
     resubscribe_pending_ = false;
     // Clears the statuses, so the explanation is set after it.
@@ -852,6 +869,9 @@ void GaussianSplattingDisplay::processMessage(GaussianSplats::ConstSharedPtr msg
   if (!msg) {
     return;
   }
+  const auto received = std::chrono::steady_clock::now();
+  const std::int64_t received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::system_clock::now().time_since_epoch()).count();
 
   std::size_t count = 0;
   if (!validate(*msg, count)) {
@@ -904,6 +924,67 @@ void GaussianSplattingDisplay::processMessage(GaussianSplats::ConstSharedPtr msg
   last_upload_ms_ = std::chrono::duration<double, std::milli>(
     std::chrono::steady_clock::now() - upload_start).count();
   sortIndexBuffer();
+
+  // Replaced before any frame drew it: the source is outrunning the display.
+  if (message_undrawn_) {
+    recordMessageTiming(undrawn_message_);
+  }
+  const auto processed = std::chrono::steady_clock::now();
+  undrawn_message_ = MessageTiming{};
+  undrawn_message_.stamp_ns =
+    static_cast<std::int64_t>(msg->header.stamp.sec) * 1000000000 + msg->header.stamp.nanosec;
+  undrawn_message_.count = count;
+  undrawn_message_.arrival_ms = static_cast<double>(received_ns - undrawn_message_.stamp_ns) * 1e-6;
+  undrawn_message_.processing_ms =
+    std::chrono::duration<double, std::milli>(processed - received).count();
+  undrawn_message_.at = processed;
+  message_undrawn_ = true;
+}
+
+void GaussianSplattingDisplay::recordMessageTiming(const MessageTiming & timing)
+{
+  recent_message_timings_.push_back(timing);
+  if (timing_log_) {
+    std::fprintf(
+      timing_log_, "%lld,%zu,%.3f,%.3f,%.3f\n", static_cast<long long>(timing.stamp_ns),  // NOLINT
+      timing.count, timing.arrival_ms, timing.processing_ms, timing.drawn_ms);
+    std::fflush(timing_log_);
+  }
+}
+
+void GaussianSplattingDisplay::updateMessageTimingStatus()
+{
+  const auto now = std::chrono::steady_clock::now();
+  while (!recent_message_timings_.empty() &&
+    now - recent_message_timings_.front().at > std::chrono::seconds(2))
+  {
+    recent_message_timings_.pop_front();
+  }
+  if (recent_message_timings_.empty()) {
+    deleteStatus("Message timing");
+    return;
+  }
+  double arrival = 0.0;
+  double processing = 0.0;
+  double drawn = 0.0;
+  std::size_t drawn_count = 0;
+  for (const MessageTiming & t : recent_message_timings_) {
+    arrival += t.arrival_ms;
+    processing += t.processing_ms;
+    if (t.drawn_ms >= 0.0) {
+      drawn += t.drawn_ms;
+      ++drawn_count;
+    }
+  }
+  const double n = static_cast<double>(recent_message_timings_.size());
+  setStatus(
+    rviz_common::properties::StatusProperty::Ok, "Message timing",
+    QString(
+      "%1 messages/s, %2 drawn; from header.stamp: processing starts at %3 ms, takes %4 ms, "
+      "drawn at %5 ms (means over the last 2 s)")
+    .arg(n / 2.0, 0, 'f', 1).arg(static_cast<double>(drawn_count) / 2.0, 0, 'f', 1)
+    .arg(arrival / n, 0, 'f', 1).arg(processing / n, 0, 'f', 1)
+    .arg(drawn_count ? drawn / static_cast<double>(drawn_count) : -1.0, 0, 'f', 1));
 }
 
 bool GaussianSplattingDisplay::validate(const GaussianSplats & msg, std::size_t & count)
@@ -1072,6 +1153,8 @@ void GaussianSplattingDisplay::registerOgreResources()
 
 void GaussianSplattingDisplay::clearMesh()
 {
+  message_undrawn_ = false;
+  message_drawn_this_frame_ = false;
   if (gpu_view_preparation_) {
     gpu_view_preparation_->clear();
   }
@@ -1929,7 +2012,24 @@ bool GaussianSplattingDisplay::frameStarted(const Ogre::FrameEvent &)
   if (isEnabled()) {
     sortIndexBuffer();
     updateOffscreenReuse();
+    if (message_undrawn_ && renderable_) {
+      message_drawn_this_frame_ = !splat_texture_ ||
+        splat_texture_->getBuffer()->getRenderTarget()->isActive();
+    }
   }
+  return true;
+}
+
+bool GaussianSplattingDisplay::frameRenderingQueued(const Ogre::FrameEvent &)
+{
+  if (message_drawn_this_frame_ && message_undrawn_) {
+    const std::int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+    undrawn_message_.drawn_ms = static_cast<double>(now_ns - undrawn_message_.stamp_ns) * 1e-6;
+    recordMessageTiming(undrawn_message_);
+    message_undrawn_ = false;
+  }
+  message_drawn_this_frame_ = false;
   return true;
 }
 
