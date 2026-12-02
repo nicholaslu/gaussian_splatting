@@ -130,6 +130,13 @@ next. None of the cases needs a change for a first test with one model.
    - The display would need a chunk-to-range allocator over its GPU buffers,
      with culling and sorting over every chunk.
 
+`chunked_splat_streaming.md` designs that change for a map streamed across a
+network: one message per chunk, grouped into revisions.
+`splat_compression.md` specifies the compression, at 27 to 29 bytes per
+Gaussian. A transport plugin carries it for both messages, so a feed-forward
+model's `GaussianSplats` can reach a remote viewer compressed without
+chunks.
+
 ## Which model
 
 All were checked at their repositories on 2026-11-29.
