@@ -1377,7 +1377,7 @@ bool SplatRenderer::replaceChunk(ChunkId id, const GaussianSplats & msg)
     return splat_count_ > 0;
   }
   chunk_bounds_[id] = bounds;
-  if (!contentChanged()) {
+  if (!changed()) {
     return false;
   }
   last_upload_ms_ = std::chrono::duration<double, std::milli>(
@@ -1392,13 +1392,38 @@ void SplatRenderer::removeChunk(ChunkId id)
   }
   chunk_bounds_.erase(id);
   if (applyMoves(layout_.remove(id))) {
-    contentChanged();
+    changed();
   }
 }
 
 void SplatRenderer::clear()
 {
   clearMesh();
+}
+
+void SplatRenderer::beginChanges()
+{
+  deferring_ = true;
+  deferred_change_ = false;
+}
+
+bool SplatRenderer::commitChanges()
+{
+  deferring_ = false;
+  if (!deferred_change_) {
+    return true;
+  }
+  deferred_change_ = false;
+  return contentChanged();
+}
+
+bool SplatRenderer::changed()
+{
+  if (deferring_) {
+    deferred_change_ = true;
+    return true;
+  }
+  return contentChanged();
 }
 
 bool SplatRenderer::contentChanged()
@@ -1496,7 +1521,11 @@ bool SplatRenderer::resizeMesh(std::size_t capacity)
 {
   Ogre::HardwareVertexBufferSharedPtr buffer = createInstanceBuffer(capacity);
   if (gpu_projected_) {
-    if (!gpu_view_preparation_->resize(capacity, buffer)) {
+    // A resize keeps the primitives up to the count prepared, which lags the
+    // layout while changes are deferred.
+    if (!gpu_view_preparation_->setCount(layout_.size()) ||
+      !gpu_view_preparation_->resize(capacity, buffer))
+    {
       warnGpu("could not be resized");
       fallBackToCpuPreparation();
       return false;
@@ -2141,14 +2170,31 @@ void SplatRenderer::applySurfelShaderParams(
 
 bool SplatRenderer::frameStarted(const Ogre::FrameEvent &)
 {
-  // A disabled display is still a registered listener but draws nothing.
-  if (display_->isEnabled()) {
-    sortIndexBuffer();
-    updateOffscreenReuse();
-    if (content_undrawn_ && renderable_) {
-      content_drawn_this_frame_ = !splat_texture_ ||
-        splat_texture_->getBuffer()->getRenderTarget()->isActive();
+  // A disabled display is still a registered listener, and may keep its
+  // content, but draws nothing: the offscreen target is left inactive and the
+  // composite hidden (see preRenderTargetUpdate()), or without one the splats
+  // are hidden.
+  const bool shown = display_->isEnabled();
+  if (shown != shown_) {
+    shown_ = shown;
+    offscreen_image_dirty_ = true;
+    if (!splat_texture_) {
+      setSplatsVisible(shown);
     }
+  }
+  if (!shown) {
+    if (splat_texture_) {
+      splat_texture_->getBuffer()->getRenderTarget()->setActive(false);
+    } else {
+      setSplatsVisible(false);
+    }
+    return true;
+  }
+  sortIndexBuffer();
+  updateOffscreenReuse();
+  if (content_undrawn_ && renderable_) {
+    content_drawn_this_frame_ = !splat_texture_ ||
+      splat_texture_->getBuffer()->getRenderTarget()->isActive();
   }
   return true;
 }
@@ -2224,7 +2270,7 @@ void SplatRenderer::preRenderTargetUpdate(const Ogre::RenderTargetEvent & event)
   // window gets them through the quad. Which of the offscreen target's two
   // passes draws the splats is decided in preViewportUpdate().
   if (composite_rect_) {
-    composite_rect_->setVisible(!is_offscreen && event.source == main_target_);
+    composite_rect_->setVisible(shown_ && !is_offscreen && event.source == main_target_);
   }
   if (!is_offscreen && renderable_) {
     renderable_->setVisible(false);

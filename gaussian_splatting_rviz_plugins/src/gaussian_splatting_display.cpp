@@ -64,6 +64,12 @@ void GaussianSplattingDisplay::reset()
   clear();
 }
 
+void GaussianSplattingDisplay::onDisable()
+{
+  unsubscribe();
+  message_undrawn_ = false;
+}
+
 void GaussianSplattingDisplay::clear()
 {
   message_undrawn_ = false;

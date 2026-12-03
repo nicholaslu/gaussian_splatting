@@ -16,9 +16,9 @@
 # ROS distribution, which is what anyone without the patch has. Each build
 # starts from an empty build and install directory, so nothing cached from an
 # earlier build can hide an error. The codec and the transport are built with
-# them, and their tests, which need no GPU, run on the stock build; the
-# transport's on the loopback interface only, so they neither reach nor see
-# other ROS nodes on the machine.
+# them, and their tests and the plug-in's own, which need no GPU, run on the
+# stock build; the transport's on the loopback interface only, so they neither
+# reach nor see other ROS nodes on the machine.
 #
 # --verify also runs the OpenGL verifier on the patched build, headless
 # through EGL. It needs the machine's GPU, but no display. It is given a time
@@ -139,6 +139,25 @@ if [ -x "$codec/test_codec" ] && [ -x "$codec/splat_codec_tool" ]; then
   fi
 else
   echo "Codec tests: not built"
+  failed=1
+fi
+
+plugin=$workspace/build-stock/gaussian_splatting_rviz_plugins
+if [ -x "$plugin/test_chunk_layout" ] && [ -x "$plugin/test_chunk_assembler" ]; then
+  if (
+    set +u
+    source "$ros_setup"
+    source "$workspace/install-stock/setup.bash"
+    "$plugin/test_chunk_layout" && "$plugin/test_chunk_assembler"
+  ) > "$workspace/plugin.log" 2>&1; then
+    echo "Plug-in tests: passed"
+  else
+    echo "Plug-in tests: FAILED; log in $workspace/plugin.log"
+    tail -20 "$workspace/plugin.log"
+    failed=1
+  fi
+else
+  echo "Plug-in tests: not built"
   failed=1
 fi
 

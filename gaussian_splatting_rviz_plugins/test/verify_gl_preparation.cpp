@@ -447,7 +447,8 @@ int verifyCapacity(
   if (!core.uploadRange(
       count, scene.records.data() + half, upper, scene.dc.data() + std::size_t(half) * 3,
       rest(half), scene.coefficients) ||
-    !core.uploadRange(0, scene.records.data(), half, scene.dc.data(), rest(0), scene.coefficients) ||
+    !core.uploadRange(0, scene.records.data(), half, scene.dc.data(), rest(0),
+      scene.coefficients) ||
     !core.moveRange(count, half, upper) || !core.setCount(count))
   {
     return fail("capacity: ranges and a move");

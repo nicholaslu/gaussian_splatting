@@ -1,8 +1,9 @@
 # Streaming a splat map across a network
 
 Status: in progress. The shared renderer, the messages, the codec, the
-transport and the chunked publisher are implemented (steps 2 to 5 of the
-[order of work](#order-of-work)). The chunk display is not.
+transport, the chunked publisher and the chunk display are implemented (steps
+2 to 6 of the [order of work](#order-of-work)). Measuring across a real link
+is not done yet.
 
 A robot that keeps improving a Gaussian splat map from its camera, such as
 `tools/online_splat_map.py`, has to get that map to a viewer. This note covers
@@ -714,6 +715,97 @@ Checked in rviz 14.1.19 (Jazzy):
   - For chunks it means waiting for a snapshot.
   - Keeping the data while disabled is worth doing in both displays.
 
+### The chunk display as built
+
+`GaussianSplattingChunkDisplay` (`gaussian_splatting_chunk_display.hpp`),
+listed as `GaussianSplattingChunks`, is built wherever the transport is, so
+not yet on iPadOS.
+
+- **Subscription.** It derives from `_RosTopicDisplay` and subscribes through
+  the transport's `Subscriber` directly, with no tf filter. The topic is
+  `<topic>` or `<topic>/compressed`, split as the other display splits it.
+  The QoS defaults to keep all, reliable, volatile, and the property shows
+  it.
+- **Assembly.** `ChunkAssembler` (`chunk_assembler.hpp`) holds no ROS state
+  and takes the time from its caller, so `test_chunk_assembler` checks it on
+  its own, with the cases `tools/test_splat_chunks.py` checks the Python
+  reference with.
+  - It keeps the ids of the chunks held, not the chunks: the renderer has
+    them. A completed revision comes out as ids to remove and chunks to
+    replace, a snapshot's removals included.
+  - Chunks wait as the messages they arrived in, so nothing is copied before
+    it is applied.
+  - At most 8 revisions wait ahead; past that the oldest go and a snapshot is
+    needed. An incomplete revision that gains nothing for 10 s also makes one
+    needed.
+  - A chunk that cannot be shown becomes a removal of its id, so its revision
+    still completes and the map stays consistent: wrong attributes (an error
+    status) or another frame than the map's (a warning). The map's frame is
+    the first message's of the session.
+- **Snapshots.** While one is needed and none is arriving, the display asks on
+  `<topic>/request_snapshot`, 1 s after it found the need and then every 5 s.
+  The delay leaves room for the snapshot a publisher sends by itself when its
+  first subscriber appears.
+- **Applying.** A revision is applied between two frames, inside
+  `beginChanges()` and `commitChanges()` on the renderer. These defer what
+  follows each chunk (the count prepared, the CPU path's data texture, the
+  bounds) to the end, so a snapshot of a hundred chunks pays for them once.
+  Because a GPU backend's resize keeps only the primitives up to its count,
+  the renderer brings the count up to date before it resizes. The upload is
+  not spread over frames, as "Spreading the work" above suggested: a snapshot
+  of 2 million Gaussians is applied in about 20 ms on the M3 (below).
+- **Pose.** Each frame looks up the latest transform of the map's frame.
+- **Disabling** keeps the map; the renderer draws nothing while its display is
+  disabled. Messages published meanwhile are missed, so enabling again asks
+  for a snapshot. `GaussianSplattingDisplay` keeps its scene while disabled
+  too.
+- **Statuses.** "Map" gives the splats, chunks, session and revision, and
+  how long after subscribing the first map came. "Revision timing" gives
+  means over 5 s, and `GSPLAT_CHUNK_TIMING_LOG` names a CSV file that gets a
+  row per revision. "Snapshot" says why one is needed and whether it was
+  asked for. "Chunks" and "Frame" count what was rejected in the session.
+
+`tools/stream_synthetic_map.py` grows and refines a synthetic map and
+publishes it with `ChunkedSplatPublisher`, to try a subscriber without a
+model.
+
+Checked on the Mac (M3, Metal), with the synthetic map growing to 2,000,000
+Gaussians at degree 1 through `/splat_map/compressed` on one machine:
+
+| | median | 95th percentile | max |
+| --- | ---: | ---: | ---: |
+| Applying a patch revision | 3.2 ms | 11.2 ms | 20.3 ms |
+| Header stamp to drawn, patches | 106 ms | 180 ms | 3,163 ms |
+
+- Each snapshot of the full map, 97 chunks in 6 messages, was applied in 16
+  to 21 ms. Replacing a chunk with as many primitives writes over its ranges,
+  so a snapshot of an unchanged map moves nothing.
+- The 3 s outlier was the publisher: planning on the CPU at 2 million rows
+  took that long. The stamp is the time of the map state, before planning.
+- Started after the publisher, the display asked for a snapshot after 1 s and
+  took the patches after it in order. A publisher restarted under it (a new
+  session) replaced the map.
+- With CPU preparation (`GSPLAT_DISABLE_GPU_PREPARATION=1`) and pruning
+  that removed chunks, patches were applied in 10 ms median, 17 ms at most,
+  at 600,000 Gaussians.
+- The Python reference subscriber's compressed subscription once stopped
+  receiving after four messages, with nothing logged at either end. It did
+  not happen again in three runs, and a plain subscription to the compressed
+  topic received every message; the cause is not known.
+
+On Shannon (RTX 4090, Humble, the patched-Ogre build, OpenGL GPU
+preparation), with the synthetic map at 1,000,000 Gaussians:
+
+- The first map came 0.17 s after subscribing. Patches were applied in 2 to
+  8 ms, and drawn about 100 ms after their stamp.
+- Disabling hid the map. Enabling again showed it at once, before any
+  message, and the publisher's snapshot (38 chunks) was applied in 30 ms;
+  the revision missed meanwhile was skipped.
+- RViz's Reset cleared the map, and the snapshot the display asked for (45
+  chunks, into buffers allocated afresh) was applied in 57 ms.
+- Both Ogre builds compile, and `test_chunk_assembler` passes there
+  (`tools/check_linux_build.sh` now runs the plug-in's tests).
+
 ## Order of work
 
 1. **Measure.** Time what reallocating on a count change costs now, with
@@ -739,7 +831,8 @@ Checked in rviz 14.1.19 (Jazzy):
 5. **Publish chunks.** Give `online_splat_map.py` a chunked publisher with
    dirty tracking and a budget, publishing through the transport.
    Done: see [Publisher](#publisher).
-6. **Build the chunk display.**
+6. **Build the chunk display.** Done: see
+   [The chunk display as built](#the-chunk-display-as-built).
 7. **Measure across a real link.** Wired and Wi-Fi: time to the first full
    map, update latency, frame-time hitches, and the codec's time at both
    ends.

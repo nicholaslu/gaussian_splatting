@@ -42,6 +42,12 @@ public:
   void reset() override;
   void update(float wall_dt, float ros_dt) override;
 
+protected:
+  // Keeps the scene, which the renderer hides while the display is disabled,
+  // so that enabling it again shows it at once rather than after the next
+  // message; a latched map of hundreds of megabytes takes seconds to arrive.
+  void onDisable() override;
+
 private:
   using GaussianSplats = gaussian_splatting_msgs::msg::GaussianSplats;
 

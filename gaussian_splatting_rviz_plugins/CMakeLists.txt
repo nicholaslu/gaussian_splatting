@@ -20,6 +20,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   set(GSPLAT_TRANSPORT OFF)
 else()
   find_package(gaussian_splatting_transport REQUIRED)
+  find_package(std_srvs REQUIRED)
   set(GSPLAT_TRANSPORT ON)
 endif()
 
@@ -204,6 +205,12 @@ if(pluginlib_FOUND)
 endif()
 
 if(GSPLAT_TRANSPORT)
+  # The chunk display needs the transport for its compressed topic, and asks
+  # for snapshots through std_srvs/Trigger.
+  target_sources(${PROJECT_NAME} PRIVATE
+    src/chunk_assembler.cpp
+    src/gaussian_splatting_chunk_display.cpp)
+  ament_target_dependencies(${PROJECT_NAME} std_srvs)
   target_link_libraries(${PROJECT_NAME}
     gaussian_splatting_transport::gaussian_splatting_transport)
   # Public: the display's header picks its base class by it.
@@ -255,7 +262,7 @@ ament_export_dependencies(
   gaussian_splatting_msgs
 )
 if(GSPLAT_TRANSPORT)
-  ament_export_dependencies(gaussian_splatting_transport)
+  ament_export_dependencies(gaussian_splatting_transport std_srvs)
 endif()
 
 if(BUILD_TESTING)
@@ -275,6 +282,16 @@ if(BUILD_TESTING)
   target_include_directories(test_chunk_layout PRIVATE include)
   target_compile_features(test_chunk_layout PRIVATE cxx_std_17)
   add_test(NAME test_chunk_layout COMMAND test_chunk_layout)
+
+  # The chunk display's assembly of revisions, against the cases
+  # tools/test_splat_chunks.py checks the Python reference with.
+  if(GSPLAT_TRANSPORT)
+    add_executable(test_chunk_assembler test/test_chunk_assembler.cpp src/chunk_assembler.cpp)
+    target_include_directories(test_chunk_assembler PRIVATE include)
+    target_compile_features(test_chunk_assembler PRIVATE cxx_std_17)
+    ament_target_dependencies(test_chunk_assembler gaussian_splatting_msgs)
+    add_test(NAME test_chunk_assembler COMMAND test_chunk_assembler)
+  endif()
 
   if(GSPLAT_METAL_PREPARATION AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # Runs the GPU kernels and the CPU path on identical synthetic views and

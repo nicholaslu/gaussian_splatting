@@ -9,4 +9,14 @@
     <message_type>gaussian_splatting_msgs/msg/GaussianSplats</message_type>
     <message_type>gaussian_splatting_msgs/msg/CompressedGaussianSplats</message_type>
   </class>
+  <class
+    name="gaussian_splatting_rviz_plugins/GaussianSplattingChunks"
+    type="gaussian_splatting_rviz_plugins::GaussianSplattingChunkDisplay"
+    base_class_type="rviz_common::Display">
+    <description>
+      Displays a Gaussian splatting map streamed in chunks.
+    </description>
+    <message_type>gaussian_splatting_msgs/msg/GaussianSplatsChunks</message_type>
+    <message_type>gaussian_splatting_msgs/msg/CompressedGaussianSplatsChunks</message_type>
+  </class>
 </library>

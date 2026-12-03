@@ -3,7 +3,7 @@
 <package format="3">
   <name>gaussian_splatting_rviz_plugins</name>
   <version>0.0.0</version>
-  <description>RViz display for Gaussian splatting scenes (3DGS and 2DGS), sorted and culled on the GPU with Metal or OpenGL compute</description>
+  <description>RViz displays for Gaussian splatting scenes (3DGS and 2DGS), whole or streamed in chunks, sorted and culled on the GPU with Metal or OpenGL compute</description>
   <maintainer email="nicholaslu1996@gmail.com">Lu Zhiyuan</maintainer>
   <license>Apache-2.0</license>
 
@@ -16,6 +16,7 @@
   <depend>ament_index_cpp</depend>
   <depend>gaussian_splatting_msgs</depend>
   <depend>gaussian_splatting_transport</depend>
+  <depend>std_srvs</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

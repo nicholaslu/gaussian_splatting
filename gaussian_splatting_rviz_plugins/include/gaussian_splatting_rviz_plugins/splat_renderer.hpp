@@ -95,6 +95,12 @@ public:
   bool replaceChunk(ChunkId id, const GaussianSplats & msg);
   void removeChunk(ChunkId id);
   void clear();
+  // Defers what follows each replaceChunk() and removeChunk() until
+  // commitChanges(): the count prepared, the CPU path's data texture and the
+  // bounds. Changing many chunks at once, as a revision of a chunked map
+  // does, then pays for them once rather than once per chunk.
+  void beginChanges();
+  bool commitChanges();
   // Prepares the current view now, rather than when the next frame starts.
   void prepare();
 
@@ -156,6 +162,8 @@ private:
     Ogre::AxisAlignedBox & bounds);
   // Sets the count prepared after the layout changed, and what follows.
   bool contentChanged();
+  // contentChanged(), or a note that it is due when changes are deferred.
+  bool changed();
   void updateBounds();
 
   // The per-splat record lives in a texture the vertex shader reads by index,
@@ -262,6 +270,12 @@ private:
   bool content_drawn_this_frame_ = false;
   std::function<void()> drawn_callback_;
   bool resend_requested_ = false;
+  // Between beginChanges() and commitChanges(), and whether anything changed.
+  bool deferring_ = false;
+  bool deferred_change_ = false;
+  // Whether the display was enabled at the last frame. A disabled display
+  // keeps its content but draws none of it.
+  bool shown_ = true;
 
   double last_upload_ms_ = 0.0;
   double last_sort_ms_ = 0.0;

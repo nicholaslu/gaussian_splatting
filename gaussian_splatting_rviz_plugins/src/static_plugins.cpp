@@ -18,6 +18,9 @@
 #include <QStringList>
 
 #include "gaussian_splatting_rviz_plugins/gaussian_splatting_display.hpp"
+#ifdef GSPLAT_HAS_TRANSPORT
+#include "gaussian_splatting_rviz_plugins/gaussian_splatting_chunk_display.hpp"
+#endif
 #include "rviz_common/display.hpp"
 #include "rviz_common/factory/static_plugin_registry.hpp"
 
@@ -36,6 +39,15 @@ void registerStaticPlugins()
     QStringLiteral("GaussianSplatting"),
     QStringLiteral("Displays Gaussian splatting."),
     QStringList{QStringLiteral("gaussian_splatting_msgs/msg/GaussianSplats")});
+#ifdef GSPLAT_HAS_TRANSPORT
+  rviz_common::registerStaticPlugin<rviz_common::Display, GaussianSplattingChunkDisplay>(
+    QStringLiteral("rviz_common::Display"),
+    QStringLiteral("gaussian_splatting_rviz_plugins/GaussianSplattingChunks"),
+    QStringLiteral("gaussian_splatting_rviz_plugins"),
+    QStringLiteral("GaussianSplattingChunks"),
+    QStringLiteral("Displays a Gaussian splatting map streamed in chunks."),
+    QStringList{QStringLiteral("gaussian_splatting_msgs/msg/GaussianSplatsChunks")});
+#endif
 }
 
 }  // namespace gaussian_splatting_rviz_plugins

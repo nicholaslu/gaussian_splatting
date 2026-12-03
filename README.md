@@ -18,7 +18,7 @@ much slower for large scenes.
 | `gaussian_splatting_msgs` | [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg), and the messages for streaming a map in chunks and compressed (design: [`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md)) |
 | `gaussian_splatting_codec` | The two compressed payload formats, as a C++ library without ROS dependencies ([`docs/splat_compression.md`](docs/splat_compression.md)) |
 | `gaussian_splatting_transport` | Publishers and subscribers for splat messages in the manner of `point_cloud_transport`, with a `compressed` plugin, for C++ and Python ([`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md#the-transport-as-built)) |
-| `gaussian_splatting_rviz_plugins` | The `GaussianSplatting` RViz display |
+| `gaussian_splatting_rviz_plugins` | The `GaussianSplatting` RViz display, and `GaussianSplattingChunks` for a map streamed in chunks |
 | `gaussian_splatting` | Metapackage depending on the others |
 
 `tools/` holds the publishers and the developer scripts described below, and
@@ -120,6 +120,23 @@ pace it with the profile in `tools/`:
 export FASTRTPS_DEFAULT_PROFILES_FILE=$PWD/src/gaussian_splatting/tools/fastdds_large_sample.xml
 ```
 
+### A map streamed in chunks
+
+A map that keeps changing, such as `tools/online_splat_map.py
+--publish-chunks` publishes, goes out in chunks: each revision sends only the
+parts that changed, within a bandwidth budget, compressed on
+`<topic>/compressed` when a subscriber asks for that. To try it without a
+model, `tools/stream_synthetic_map.py` grows a synthetic map:
+
+```bash
+python3 src/gaussian_splatting/tools/stream_synthetic_map.py --topic /splat_map
+```
+
+In RViz, add **GaussianSplattingChunks** with the topic `/splat_map`, or
+`/splat_map/compressed` across a slow link. A display that starts late asks
+the publisher for a snapshot of the whole map. The design is in
+[`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md).
+
 ## The message
 
 `GaussianSplats` holds N splats as parallel arrays, in the frame of its
@@ -172,6 +189,8 @@ preparation.
 | `GSPLAT_PROFILE_GPU=1` | Run the preparation stages synchronously and report their times in the display's status |
 | `GSPLAT_PROFILE_CPU` | Any value: log the CPU preparation's stage times |
 | `GSPLAT_GL_NO_SUBGROUPS=1` | Do not use subgroup ballots in the OpenGL sort, even where the driver offers them |
+| `GSPLAT_TIMING_LOG` | A CSV file that gets a row per message of the `GaussianSplatting` display: when it arrived, how long it took, when it was drawn |
+| `GSPLAT_CHUNK_TIMING_LOG` | The same per revision of the `GaussianSplattingChunks` display |
 
 On macOS with the Metal-enabled RViz, `RVIZ_RENDER_SYSTEM=opengl` selects
 RViz's OpenGL renderer instead, and with it CPU preparation.
@@ -202,8 +221,9 @@ colcon test --packages-select gaussian_splatting_rviz_plugins
 colcon test-result --verbose
 ```
 
-This runs the ament linters and a verifier for the GPU backend the platform
-has. `verify_gpu_preparation` (macOS) and `verify_gl_preparation` (Linux, an
+This runs the ament linters, the tests of the renderer's chunk layout and of
+the chunk display's assembly of revisions, and a verifier for the GPU backend
+the platform has. `verify_gpu_preparation` (macOS) and `verify_gl_preparation` (Linux, an
 OpenGL 4.3 context through EGL, no display needed) check the GPU's draw order,
 colours and projected splats against the CPU path on synthetic scenes, splat
 by splat, including incremental preparation and colour refresh. The OpenGL
@@ -229,6 +249,9 @@ OpenGL path differently.
   the investigation that led to the OpenGL backend's current shape
 - [`docs/2dgs_rendering.md`](docs/2dgs_rendering.md): how 2D Gaussian splats
   are drawn, and how that was checked against the reference
+- [`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md): streaming
+  a changing map in chunks across a network, and
+  [`docs/splat_compression.md`](docs/splat_compression.md): its compressed formats
 - [`docs/known_issues.md`](docs/known_issues.md)
 
 ## License
