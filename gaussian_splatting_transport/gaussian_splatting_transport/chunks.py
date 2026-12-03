@@ -933,7 +933,14 @@ class ChunkedSplatPublisher:
                     return
                 message, size = self._outbox.popleft()
             t0 = time.monotonic()
-            self.pub.publish(message)
+            if not self.node.context.ok():
+                return  # shutting down: what is left has nobody to go to
+            try:
+                self.pub.publish(message)
+            except Exception:
+                if self.node.context.ok():
+                    raise
+                return  # the context went while it was publishing
             self.stats["publish_s"] += time.monotonic() - t0
             self.stats["messages"] += 1
             self.stats["bytes"] += size
