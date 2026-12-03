@@ -15,7 +15,8 @@
 # can take an instance count from the GPU, and against the stock one in the
 # ROS distribution, which is what anyone without the patch has. Each build
 # starts from an empty build and install directory, so nothing cached from an
-# earlier build can hide an error.
+# earlier build can hide an error. The codec is built with them, and its tests,
+# which need no GPU, run on the stock build.
 #
 # --verify also runs the OpenGL verifier on the patched build, headless
 # through EGL. It needs the machine's GPU, but no display. It is given a time
@@ -63,7 +64,7 @@ mkdir -p "$workspace/src"
 touch "$workspace/COLCON_IGNORE"
 tar -x -C "$workspace/src"'
 git -C "$repository" archive --format=tar "$revision" \
-    gaussian_splatting_msgs gaussian_splatting_rviz_plugins |
+    gaussian_splatting_msgs gaussian_splatting_codec gaussian_splatting_rviz_plugins |
   ssh "$host" "bash -c $(printf '%q' "$ship") _ $(printf '%q' "$workspace")"
 
 ssh "$host" bash -s -- \
@@ -121,6 +122,22 @@ for variant in patched stock; do
     printf '%s\n' "$warnings" | sed "s|^$workspace/src/|    |" | head -20
   fi
 done
+
+codec=$workspace/build-stock/gaussian_splatting_codec
+if [ -x "$codec/test_codec" ] && [ -x "$codec/splat_codec_tool" ]; then
+  if "$codec/test_codec" > "$workspace/codec.log" 2>&1 &&
+    python3 "$workspace/src/gaussian_splatting_codec/test/test_reference.py" \
+      "$codec/splat_codec_tool" >> "$workspace/codec.log" 2>&1; then
+    echo "Codec tests: passed"
+  else
+    echo "Codec tests: FAILED; log in $workspace/codec.log"
+    grep -E "FAIL|Error|error" "$workspace/codec.log" | head -20
+    failed=1
+  fi
+else
+  echo "Codec tests: not built"
+  failed=1
+fi
 
 if [ "$verify" = 1 ]; then
   verifier=$workspace/build-patched/gaussian_splatting_rviz_plugins/verify_gl_preparation

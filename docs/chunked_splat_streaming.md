@@ -1,7 +1,8 @@
 # Streaming a splat map across a network
 
-Status: design. Nothing here is implemented, and the message is a draft that
-may still change.
+Status: in progress. The shared renderer, the messages and the codec are
+implemented (steps 2 and 3 of the [order of work](#order-of-work)). The
+transport, the chunked publisher and the chunk display are not.
 
 A robot that keeps improving a Gaussian splat map from its camera, such as
 `tools/online_splat_map.py`, has to get that map to a viewer. This note covers
@@ -94,112 +95,156 @@ changing.**
 
 ## Message
 
-One message per chunk. The alternatives considered were:
+A revision goes out in one or more messages, each holding as many chunks as
+fit in a few megabytes. The alternatives considered were:
 
-- one message holding every chunk of an update, with each chunk embedding a
-  `GaussianSplats`;
+- one message holding every chunk of a revision;
+- one message per chunk;
 - one message holding a single `GaussianSplats` and a table of chunk ids and
   counts.
 
-Both make an update atomic and let a late joiner catch up from one latched
-message. But their size grows with the update, which across a network is
-exactly what has to be bounded. With one message per chunk:
+A whole revision in one message is atomic, but its size grows with the
+update, which across a network is exactly what has to be bounded: a snapshot
+of a 2 M-Gaussian map would be one 472 MB message. One message per chunk
+bounds the size, but pays a message's fixed cost for every chunk, and an
+online map's update is often many small dirty chunks. Bundling chunks up to a
+byte budget gets both:
 
 - a message stays at a few megabytes;
-- a lost or retransmitted fragment costs one chunk;
-- the display's work spreads over frames as the chunks arrive.
+- a lost or retransmitted fragment costs at most one message's chunks;
+- small chunks share a message, and a small revision fits in one, which is
+  then atomic with nothing to assemble;
+- the display's work spreads over frames as the messages arrive.
 
-Draft, `gaussian_splatting_msgs/msg/GaussianSplatsChunk.msg`:
+A table over one `GaussianSplats` would give every chunk the same header, so
+a chunk could never have a frame of its own.
+
+`gaussian_splatting_msgs/msg/GaussianSplatsChunks.msg`:
 
 ```
-# One chunk of a Gaussian splat map streamed in chunks: a set of primitives
-# that is always replaced or removed as a whole. What a chunk covers (a
-# spatial block, a keyframe) is the publisher's choice; the id is opaque to
-# subscribers.
+# One or more chunks of a Gaussian splat map streamed in chunks. A chunk is a
+# set of primitives that is always replaced or removed as a whole; what it
+# covers (a spatial block, a keyframe) is the publisher's choice, and its id is
+# opaque to subscribers. A publisher keeps each message to a few megabytes.
 #
-# Chunks are grouped into revisions. A subscriber applies a revision only once
-# it holds all of its chunks, so that a Gaussian that moved from one chunk to
-# another is never shown twice or not at all.
+# Chunks are grouped into revisions, which may span several messages. A
+# subscriber applies a revision only once it holds all of its chunks, so that
+# a Gaussian that moved from one chunk to another is never shown twice or not
+# at all. The design is in docs/chunked_splat_streaming.md.
 
-uint8 ACTION_REPLACE=0   # add the chunk, or replace the one with this id
-uint8 ACTION_REMOVE=1    # remove the chunk with this id; splats is empty
-
-uint8 action
-uint64 id
+# header.stamp is the time of the map state this revision brings the map to,
+# the same in every message of the revision. header.frame_id is the map's
+# frame. Both describe the message as a whole; the snapshot of an empty map
+# has only these.
+std_msgs/Header header
 
 # A new value whenever the publisher starts a map afresh. A subscriber drops
 # everything it holds for another session.
 uint64 session
 
-# The revision this chunk belongs to. Revisions of a session are numbered
-# 1, 2, 3, ...; revision r is applied to the map at revision r - 1.
+# The revision these chunks belong to. Revisions of a session, snapshots
+# included, are numbered 1, 2, 3, ...; revision r is applied to the map at
+# revision r - 1.
 uint64 revision
 
-# How many chunk messages make up this revision (at least 1).
+# How many chunk ids, replaced and removed, the revision has across all of its
+# messages. Each id appears at most once in a revision. Only the snapshot of
+# an empty map has none: it is a single message with no chunks.
 uint32 revision_chunks
 
-# True when this revision is a snapshot: it lists every chunk of the map, and
-# chunks it does not list are removed when it is applied. A snapshot applies
-# whatever revision the subscriber holds, which is how a late or lagging
-# subscriber catches up.
+# True when this revision is a snapshot: the chunks it replaces are the whole
+# map, and every chunk it does not list is removed when it is applied. A
+# snapshot applies whatever revision the subscriber holds, which is how a late
+# or lagging subscriber catches up.
 bool snapshot
 
-# The chunk's primitives, with the conventions of GaussianSplats.
-# splats.header.stamp is the time of the map state this revision brings the
-# map to. splats.header.frame_id must be the same for every chunk of a
-# session, as must type, rasterize_mode, eps2d and sh_degree.
-GaussianSplats splats
+# Chunks added or replaced: chunks[i] is the chunk with id ids[i], with the
+# conventions of GaussianSplats. Each chunk's header gives the frame its
+# primitives are expressed in and the time of its content, which may be
+# earlier than the revision's. type, rasterize_mode, eps2d and sh_degree must
+# be the same for every chunk of a session.
+uint64[] ids
+GaussianSplats[] chunks
+
+# Chunks removed.
+uint64[] removed_ids
 ```
 
-Across a network the chunk travels through the `compressed` plugin of
+Across a network the chunks travel through the `compressed` plugin of
 `gaussian_splatting_transport` (see [Transport](#transport)). A transport
-carries one message type whole, so the chunk has its own wire message. Draft,
-`gaussian_splatting_msgs/msg/CompressedGaussianSplatsChunk.msg`:
+carries one message type whole, so the chunks have their own wire message,
+`gaussian_splatting_msgs/msg/CompressedGaussianSplatsChunks.msg`:
 
 ```
-# GaussianSplatsChunk as gaussian_splatting_transport's compressed plugin
-# sends it on <topic>/compressed. The fields have GaussianSplatsChunk's
-# meaning; splats holds the chunk's primitives encoded
-# (docs/splat_compression.md).
+# GaussianSplatsChunks as gaussian_splatting_transport's compressed plugin
+# sends it on <topic>/compressed. The fields have GaussianSplatsChunks'
+# meaning; each chunk is encoded on its own.
 
-uint8 ACTION_REPLACE=0
-uint8 ACTION_REMOVE=1
-
-uint8 action
-uint64 id
+std_msgs/Header header
 uint64 session
 uint64 revision
 uint32 revision_chunks
 bool snapshot
-CompressedGaussianSplats splats
+uint64[] ids
+CompressedGaussianSplats[] chunks
+uint64[] removed_ids
 ```
 
-Notes on the drafts:
+Notes on the messages:
 
 - **Name.** It follows the existing `GaussianSplats`. "Delta" was avoided
-  because the message is not a delta of individual Gaussians. The wire
+  because the message is not a delta of individual Gaussians. The array is
+  named for what its elements are, `chunks`, not for their type. The wire
   message takes the `Compressed` prefix, as `sensor_msgs/CompressedImage`
   does.
-- **Why it embeds `GaussianSplats`.**
+- **Why the chunks are `GaussianSplats`.**
   - The field conventions (linear scales, ROS quaternion order, harmonic
     layout) are already specified there, and the display's parsing can be
     reused.
   - Compression belongs to the transport, so the message the publisher and
     the display handle stays plain.
-  - The repeated header costs a few dozen bytes a chunk.
+  - Each chunk carries its own header, a few dozen bytes. That is what lets
+    a chunk have a frame of its own later (see below).
+- **A header at both levels, each describing its own level.**
+  - The message's header describes the whole message: the time of the map
+    state the revision brings the map to, and the map's frame. The snapshot
+    of an empty map, which has no chunks, still says when and in which frame
+    the map became empty. Tools that read a top-level `header`, such as
+    `ros2 topic delay`, work.
+  - A chunk's header describes its primitives, as any `GaussianSplats`
+    header does: their frame, and the time of their content. A chunk resent
+    unchanged in a background snapshot can keep the time it was made, while
+    the message carries the snapshot's.
+  - The two are not required to agree. `nav_msgs/Path` also has a header at
+    both levels but says nothing of what each means, and RViz's Path display
+    reads only the top-level one. Here each has its own meaning, so neither
+    is redundant.
+  - What a display cannot handle is the display's limitation, not the
+    message's: the first chunk display draws every chunk in one frame (see
+    [Display](#display)). Writing that into the message would make chunks
+    with frames of their own a change to a frozen rule.
+  - The chunk display takes no tf filter (see [Display](#display)).
+- **Parallel arrays.** `chunks[i]` is the chunk with id `ids[i]`, as
+  `sensor_msgs/JointState` pairs `name[i]` with `position[i]`. Removed chunks
+  are listed in `removed_ids`, so they need no empty placeholder.
+- **`revision_chunks` counts chunk ids, not messages,** so that a subscriber
+  can count however the publisher bundled them. The snapshot of an empty map
+  has none: it is one message with no chunks.
 - **Each chunk is encoded on its own.** Its colour ranges and position origin
   are therefore local to it.
 - **Why it does not add fields to `GaussianSplats` instead.** That would change
   its type hash, so recorded bags and existing publishers, such as the
   feed-forward tools, would no longer match.
 - **Chunk size.** What has to stay at a few megabytes is the message on the
-  link. A chunk of 50,000 to 100,000 Gaussians at SH degree 3 is:
-  - 1.4 to 3 MB encoded as `int-step-zstd`, measured on whole maps; a chunk
-    encoded on its own may be slightly larger;
+  link, which the publisher bounds by how many chunks it bundles. A chunk of
+  50,000 to 100,000 Gaussians at SH degree 3 is:
+  - 1.4 to 3 MB encoded as `int-step-zstd`; a chunk encoded on its own is
+    no larger per Gaussian than the whole map
+    ([The C++ codec](splat_compression.md#the-c-codec));
   - 12 to 24 MB uncompressed, on the base topic, which only a subscriber on
     the same machine takes.
 - **Snapshots are revisions too.** A snapshot of a 2 M-Gaussian map is tens
-  of chunk messages, about 58 MB in all on `<topic>/compressed`. That is the
+  of messages, about 58 MB in all on `<topic>/compressed`. That is the
   point: it streams like any other revision instead of arriving as one
   472 MB message.
 - **A feed-forward model across a network does not need chunks.** Its
@@ -214,17 +259,18 @@ Deliberately left out of the first version:
 - **A frame per chunk.** For example, chunks could be anchored to keyframes,
   so that a corrected pose moves them through tf without resending any
   Gaussians. The display would need a transform per chunk in its projection
-  and sorting. The field is already there (`splats.header.frame_id`); the
-  first version requires it to be constant.
+  and sorting. The message allows it already (each chunk's
+  `header.frame_id`); the first display does not (see
+  [Display](#display)).
 
 ## Topics and QoS
 
 - **One topic carries every chunk: reliable, volatile.**
   - Its history must hold a whole revision, so either KEEP_ALL, or KEEP_LAST
-    with a depth at least the largest revision.
+    with a depth at least the most messages a revision takes.
   - Through the transport, "one topic" is one topic per plugin: `<topic>`
-    with `GaussianSplatsChunk`, and `<topic>/compressed` with
-    `CompressedGaussianSplatsChunk`. Both are advertised with the QoS above.
+    with `GaussianSplatsChunks`, and `<topic>/compressed` with
+    `CompressedGaussianSplatsChunks`. Both are advertised with the QoS above.
 - **No latched snapshot topic.** Transient local keeps the last N messages of
   each writer, and a map is hundreds of chunks. DDS's keyed topics, which keep
   the last sample of each key, would fit, but they are not usable here:
@@ -239,8 +285,9 @@ Deliberately left out of the first version:
 ## Subscriber behaviour
 
 - **Hold incomplete revisions.** Chunks are held per revision until
-  `revision_chunks` distinct chunks of it have arrived. The revision is then
-  applied in one step, between two frames.
+  `revision_chunks` distinct chunk ids of it, replaced and removed, have
+  arrived. A revision with `revision_chunks` 0 is complete with its one
+  message. The revision is then applied in one step, between two frames.
 - **Apply revisions in order.**
   - A patch revision r applies only on top of r - 1.
   - Revisions that arrive ahead of time wait, up to a bound.
@@ -250,8 +297,10 @@ Deliberately left out of the first version:
 - **A snapshot applies whatever the subscriber holds.** Chunks it does not
   list are removed.
 - **A new session drops everything.**
-- **Wrong frame or attributes.** A chunk whose frame or attributes differ from
-  the session's is rejected with an error status.
+- **Wrong attributes.** A chunk whose `type`, `rasterize_mode`, `eps2d` or
+  `sh_degree` differs from the session's is rejected with an error status.
+- **Malformed messages.** A message whose `ids` and `chunks` differ in
+  length, or that repeats an id of its revision, is rejected the same way.
 
 ## Publisher
 
@@ -263,6 +312,8 @@ link is up to the publisher. For the online map:
   Gaussians between chunks; both chunks then go out in the same revision.
 - **Mark chunks dirty.** A chunk is dirty when its membership changed, or when
   a parameter moved by more than a threshold since it was last sent.
+- **Bundle chunks.** Chunks go into a message until it reaches a byte budget
+  of a few megabytes, and a revision takes as many messages as it needs.
 - **Spend a bandwidth budget.** Each revision sends dirty chunks within a
   budget of bytes per second, nearest to the robot or the viewer first. The
   rest wait for the next revision.
@@ -319,8 +370,8 @@ copyright notices.
 - **The framework, templated on the plain message type.**
   - `image_transport` and `point_cloud_transport` each fix one type.
   - This one is instantiated twice: for `GaussianSplats`, with wire message
-    `CompressedGaussianSplats`, and for `GaussianSplatsChunk`, with wire
-    message `CompressedGaussianSplatsChunk`.
+    `CompressedGaussianSplats`, and for `GaussianSplatsChunks`, with wire
+    message `CompressedGaussianSplatsChunks`.
   - The framework consists of: the publisher and subscriber, the plugin base
     classes, `SubscriberFilter` (for the tf message filter), and pluginlib
     registration.
@@ -340,7 +391,7 @@ copyright notices.
   - For chunks of a few tens of megabytes this should not matter; it is to
     be measured.
   - If it does matter, a Python publisher can publish
-    `CompressedGaussianSplatsChunk` on `<topic>/compressed` itself, with a
+    `CompressedGaussianSplatsChunks` on `<topic>/compressed` itself, with a
     Python encoder. A transport subscriber cannot tell the difference, but
     the publisher then has to handle the raw topic and the
     no-subscriber case itself.
@@ -358,7 +409,7 @@ The new display is `GaussianSplattingChunkDisplay`, listed as
 behaviour.
 
 - **One message type per display.** Each display subscribes to one plain
-  type, `GaussianSplats` or `GaussianSplatsChunk`. RViz's "add by topic" also
+  type, `GaussianSplats` or `GaussianSplatsChunks`. RViz's "add by topic" also
   matches displays to topics by type.
 - **Both displays subscribe through the transport.**
   - They no longer derive from `rviz_common::MessageFilterDisplay<T>`, which
@@ -367,6 +418,18 @@ behaviour.
     (`point_cloud_transport_display.hpp`). It derives from
     `_RosTopicDisplay`, subscribes through the transport's
     `SubscriberFilter`, and feeds the tf filter from it.
+  - The chunk display takes no tf filter. A tf filter holds back each
+    message until its frame can be transformed, and drops it when its queue
+    fills or the wait times out; a dropped message would leave its revision
+    incomplete. The chunk display keeps every chunk it receives and looks up
+    the transform of the chunks' frame when it draws, as
+    `MarkerArrayDisplay` looks up each marker's.
+  - The first chunk display draws every chunk in one frame: the renderer has
+    one pose for its whole content. A chunk in another frame than the
+    others is not drawn, and the display says so in its status.
+  - Which time to look the transform up at is the display's choice. A
+    chunk's stamp can be older than tf's buffer (10 s by default), so for a
+    map frame, which barely moves, the latest transform is the one to use.
   - The user picks `<topic>` or `<topic>/compressed` as the topic. The
     display splits the transport off the last name component, as RViz's
     `getPointCloud2TransportFromTopic` does. RViz lists the known transport
@@ -490,13 +553,13 @@ Checked in rviz 14.1.19 (Jazzy):
   last.
   - RViz takes messages once a frame: `VisualizationManager::onUpdate` calls
     `executor_->spin_some(10 ms)` on the main thread.
-  - A burst of more than five chunks between two frames therefore loses
-    chunks in the reader's history.
+  - A burst of more than five messages between two frames therefore loses
+    messages in the reader's history.
   - The chunk display defaults to KEEP_ALL, or to a depth well above the
     largest revision.
 - **tf filter queue.** The tf filter's queue ("Filter size" in
-  `MessageFilterDisplay`) defaults to 10. It is raised to match, in the
-  transport display's own filter.
+  `MessageFilterDisplay`) defaults to 10. Only the existing display has one;
+  the chunk display has none (see above).
 - **Spreading the work.** Up to 10 ms of messages are taken per frame. A
   snapshot of hundreds of chunks is therefore deserialised over several
   frames rather than in one stall. The upload of a committed revision should
@@ -518,10 +581,12 @@ Checked in rviz 14.1.19 (Jazzy):
    existing display on Metal and both Ogre builds. Done: see
    [The shared renderer as built](#the-shared-renderer-as-built).
 3. **Freeze the messages and the codec.**
-   - Add `GaussianSplatsChunk.msg`, `CompressedGaussianSplats.msg` and
-     `CompressedGaussianSplatsChunk.msg`.
+   - Add `GaussianSplatsChunks.msg`, `CompressedGaussianSplats.msg` and
+     `CompressedGaussianSplatsChunks.msg`.
    - Write the `int-step-zstd` and `float32-shuffle-zstd` codecs as a C++
      library, tested against the Python reference.
+   - Done: see [Message](#message) and
+     [The C++ codec](splat_compression.md#the-c-codec).
 4. **Write `gaussian_splatting_transport`.**
    - Derive the framework from `point_cloud_transport`, templated on the
      plain type.

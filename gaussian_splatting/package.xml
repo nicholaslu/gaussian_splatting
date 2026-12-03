@@ -10,6 +10,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>gaussian_splatting_msgs</exec_depend>
+  <exec_depend>gaussian_splatting_codec</exec_depend>
   <exec_depend>gaussian_splatting_rviz_plugins</exec_depend>
 
   <export>

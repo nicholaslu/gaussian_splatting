@@ -1,8 +1,10 @@
 # Compressing Gaussian splats for the network
 
-Status: design. Measured on 2026-12-01 and 2026-12-02; nothing is
-implemented. The message and the payload format below are drafts and may
-still change.
+Status: the message and both formats are fixed and implemented, in
+`gaussian_splatting_msgs` and `gaussian_splatting_codec` (2026-12-03). The
+transport plugin that carries them is not written yet. The comparison below
+was measured on 2026-12-01 and 2026-12-02 with Python prototypes; see
+[The C++ codec](#the-c-codec) for the implementation.
 
 `GaussianSplats` stores every field as float32, which is 236 bytes per
 Gaussian at SH degree 3 (232 for 2DGS). The SH coefficients are 192 of those
@@ -238,7 +240,7 @@ second round (below).
   bounded maps.
 - **A range per coefficient is not worth it.** It gains 0.02 to 0.06 dB and
   costs 1 to 3 bytes. A chunked stream gets a local range anyway, since each
-  chunk message is encoded on its own.
+  chunk is encoded on its own.
 - **Prior use.** CC-4DGS (Park and Rhee, IEEE TVCG 2026) companded the
   long-tailed dynamic indicator of 4D Gaussians with μ-law, but kept DC in
   full precision and vector-quantised the higher coefficients. We found no
@@ -430,14 +432,15 @@ message of its own anyway, in `gaussian_splatting_msgs`, so that bags and
 tools without the plugin can still read what was sent. Its `format` field
 says which of the two formats `data` holds.
 
-Draft, `gaussian_splatting_msgs/msg/CompressedGaussianSplats.msg`:
+`gaussian_splatting_msgs/msg/CompressedGaussianSplats.msg`:
 
 ```
 # A collection of N Gaussian splatting primitives, as in GaussianSplats, with
 # the per-primitive arrays encoded together in one byte array. The fields
 # outside data have GaussianSplats' meaning. This is what
 # gaussian_splatting_transport's compressed plugin sends on
-# <topic>/compressed.
+# <topic>/compressed; publishers and subscribers that go through the transport
+# handle GaussianSplats instead.
 
 std_msgs/Header header
 
@@ -463,9 +466,8 @@ uint32 count
 #                           different order from the one published.
 #   "float32-shuffle-zstd"  lossless: GaussianSplats' float32 arrays, each
 #                           byte-shuffled and zstd-compressed.
-# Both are specified in docs/splat_compression.md. The publisher chooses one
-# with the plugin's format parameter. A subscriber rejects a format it does
-# not know.
+# Both are specified in docs/splat_compression.md. A subscriber rejects a
+# format it does not know.
 string format
 
 uint8[] data
@@ -484,8 +486,8 @@ uint8[] data
   - `float32-shuffle-zstd`: the float32 values themselves, byte-shuffled,
     zstd per stream.
 - **The chunked stream has its own wire message.** A transport carries one
-  message type whole, so chunks need `CompressedGaussianSplatsChunk`. It is
-  the chunk's fields with this message in place of `GaussianSplats`
+  message type whole, so chunks need `CompressedGaussianSplatsChunks`. It is
+  `GaussianSplatsChunks` with this message in place of `GaussianSplats`
   (`chunked_splat_streaming.md`).
 - **Why `GaussianSplats` stays as it is.** Changing it would change its type
   hash, so recorded bags and existing publishers would no longer match.
@@ -493,9 +495,26 @@ uint8[] data
   with empty arrays would carry six empty arrays and leave it ambiguous which
   copy of the data counts.
 
+### Conventions of both payloads
+
+- **Byte order.** Little-endian throughout.
+- **Rounding.** round(x) is to the nearest integer, ties to even (C's
+  `nearbyint` in the default rounding mode, numpy's `rint`). It is computed
+  in double precision from the float32 values.
+- **Streams.** Each stream is a uint32 byte count followed by that many
+  bytes.
+  - An empty stream has a byte count of 0 and no bytes.
+  - A non-empty stream is exactly one zstd frame, and the frame must declare
+    its content size. The decoder rejects a frame whose declared size is not
+    the size the message's fields imply, before allocating anything.
+  - The zstd level is the encoder's choice and does not affect decoding.
+- **Rejection.** A decoder rejects a payload that is truncated, has bytes
+  after its last stream, or has a stream of the wrong size. It never trusts
+  the payload.
+
 ### The "int-step-zstd" payload
 
-Little-endian. A fixed header:
+A fixed header of 36 bytes:
 
 ```
 float64 origin[3]      positions are stored relative to this point
@@ -506,6 +525,10 @@ float32 dc_step        quantisation step of sh_dc (1/64)
 float32 sh_step        quantisation step of sh_rest (1/32)
 ```
 
+A decoder rejects a header whose origin is not finite, whose position_bits
+exceeds 30, whose rotation_bits is outside 1 to 9, whose reserved bytes are
+not 0, or whose steps are not finite and positive.
+
 After the header come eight streams, in the order below. Each stream is a
 uint32 byte count, then one zstd frame of the stream's bytes. There are N
 primitives, S scales per primitive (3, or 2 for 2DGS), and K − 1 higher SH
@@ -514,19 +537,28 @@ coefficients. E_dc and E_sh are the numbers of escaped values.
 | Stream | Bytes before zstd | Encoding |
 |---|---|---|
 | positions | 12 N | per-axis differences of fixed-point positions, zigzag uint32, byte planes (below) |
-| scales | S N | round((ln s + 10) · 16), clamped to 0..255: s from 45 µm to 380 m, in steps of 6.5% |
+| scales | S N | round((ln max(s, 10⁻³⁰) + 10) · 16), clamped to 0..255: s from 45 µm to 380 m, in steps of 6.5% |
 | rotations | 3 N | "smallest three" in 23 bits (below) |
-| opacities | N | round(α · 255) |
+| opacities | N | round(α · 255), clamped to 0..255 |
 | sh_dc | 6 N | int16 codes (below), zigzag uint16, byte planes, in `sh_dc` order |
 | sh_dc escapes | 2 E_dc | float16, the escaped sh_dc values in order |
 | sh_rest | 3 N (K − 1) | int8 codes (below), in `sh_rest` order |
 | sh_rest escapes | 2 E_sh | float16, the escaped sh_rest values in order |
 
+**Values.** Every value in the message must be finite; the encoder rejects
+a message that is not. (`float32-shuffle-zstd` carries any value.)
+
 **Order.** The encoder may put the primitives in any order, and the decoded
-message holds them in that order. The plugin sorts them along a Morton curve
-of their positions, which the decoder does not need to know. A subscriber
-must not match primitives across messages by index. Nothing in this package
-does, and a chunk is replaced whole.
+message holds them in that order. A subscriber must not match primitives
+across messages by index. Nothing in this package does, and a chunk is
+replaced whole. The decoder does not need to know the order; the library's
+encoder uses this one:
+
+- each axis of the positions is quantised to 21 bits over the bounding box:
+  round((p − low) · ((2²¹ − 1) / (high − low))), or 0 where high equals low;
+- the three are interleaved bit by bit into a key, x in bit 0, y in bit 1,
+  z in bit 2;
+- the primitives are sorted by key, keeping the message order of equal keys.
 
 **Positions.** For primitive i and each axis:
 
@@ -535,30 +567,38 @@ does, and a chunk is replaced whole.
 - z_i = (d_i << 1) XOR (d_i >> 31), the zigzag code, as uint32.
 - The 3N codes are laid out axis by axis, all x, then all y, then all z.
   Byte k of code j goes to position k · 3N + j, for k from 0 to 3.
-- The decoder undoes the zigzag code and takes a running sum.
+- The decoder undoes the zigzag code, takes a running sum, and returns
+  q · 2^−position_bits + origin, rounded to float32.
+- The library's encoder takes the origin at the centre of the bounding box
+  and lowers position_bits from the requested 12 until the primitive
+  farthest from the origin fits in the 24 bits, so that nothing is clamped.
 
-**Rotations.** Take the quaternion in ROS order (x, y, z, w), and negate it
-if needed so that its largest-magnitude component is positive. With
-m = rotation_bits and w = m + 1:
+**Rotations.** Take the quaternion in ROS order (x, y, z, w) and normalise
+it; a zero quaternion becomes (0, 0, 0, 1). Its largest-magnitude component
+is the first of the largest, and the quaternion is negated if needed so that
+this component is positive. With m = rotation_bits and w = m + 1:
 
 - Bits 3w and 3w + 1 hold that component's index, 0 to 3.
 - The other three components, in increasing index order, take w-bit fields
   from bit 0. In each field, bit m is the sign and bits 0 to m − 1 hold
-  round((2^m − 1) · |c| / √½).
+  round((2^m − 1) · |c| / √½), at most 2^m − 1. The sign bit is set when c
+  is negative.
 - The word takes ceil((3w + 2) / 8) bytes: 3 at m = 6.
-- The decoder restores the largest component as √(1 − sum of the squares of
-  the other three).
+- The decoder takes each of the three as (field / (2^m − 1)) · √½ with its
+  sign, and restores the largest component as √max(0, 1 − sum of the
+  squares of the other three).
 
 **Colour codes.** For a coefficient x and step t, let q = round(x / t).
 
 - sh_dc: if |q| ≤ 32767, the code is q. Otherwise the code is −32768 and x
-  goes to the sh_dc escape stream, clamped to float16's ±65504. The codes
+  goes to the sh_dc escape stream: clamped to float16's ±65504 and rounded
+  to float16, to nearest with ties to even. The codes
   are zigzag-coded to uint16 and laid out in byte planes, all low bytes,
   then all high bytes.
 - sh_rest: if |q| ≤ 127, the code is q, as int8. Otherwise the code is −128
   and x goes to the sh_rest escape stream.
-- To decode, x = code · t, except that each escape code takes the next value
-  of its escape stream.
+- To decode, x = code · t in float32, except that each escape code takes
+  the next value of its escape stream.
 - The escape streams' frames are empty when nothing escapes, and sh_rest's
   frame is empty when `sh_degree` is 0.
 
@@ -569,16 +609,17 @@ m = rotation_bits and w = m + 1:
   the index changes nothing in quality or size.
 - The format adds the origin so that positions keep their step far from the
   frame's origin. At 12 fractional bits, 24 bits reach ±2048 m from it.
-- The plugin sets the origin to the centre of the message's bounding box.
-  For a spatial chunk that is about its block's centre.
+- The library sets the origin to the centre of the message's bounding box,
+  which for a spatial chunk is about its block's centre.
 - The measured Morton order quantised the positions to 21 bits per axis over
-  the bounding box. The format leaves the order to the encoder.
+  the bounding box, as the library's encoder does. The format leaves the
+  order to the encoder.
 - The measured encoder did not clamp escaped values to float16's range. No
   value came near it: the largest was 57.
 
 ### The "float32-shuffle-zstd" payload
 
-Little-endian, with no header beyond the message's own fields. Six streams
+No header beyond the message's own fields. Six streams
 follow, one per `GaussianSplats` array, in field order: means, scales,
 quats, opacities, sh_dc, sh_rest. Each stream is a uint32 byte count, then
 one zstd frame.
@@ -592,24 +633,60 @@ one zstd frame.
 - **zstd level.** It is the plugin's choice, default 1. It does not affect
   decoding.
 
-### Cost at both ends
+## The C++ codec
 
-Both ends run in C++ inside the plugin. A Python publisher reaches the
-encoder through the transport's Python bindings (see
-[Transport](chunked_splat_streaming.md#transport)).
+`gaussian_splatting_codec` implements both formats in C++17 with no ROS
+dependency, on top of zstd from `zstd_vendor`. Its interface
+(`codec.hpp`) takes and returns the six arrays as `GaussianSplats` lays them
+out, so the transport plugin can move decoded arrays straight into a
+message. Every failure is a `CodecError`.
 
-- **Decoding.** The colours are an integer-to-float multiplication per
-  coefficient, plus a scan for escape codes. Positions are a running sum.
-  Scales and opacities go through small tables, and rotations are some
-  arithmetic per primitive. zstd typically decompresses at more than 1 GB/s
-  per core.
-- **Encoding.** The work is the same in reverse, plus a sort of the Morton
-  keys, which a radix sort does in linear time, and zstd level 3.
+Checks, run by `colcon test` and by `tools/check_linux_build.sh` on Linux:
 
-The numpy timings (34 ms to encode and 10 ms to decode per 50,000 Gaussians)
-should shrink several times in C++. This has not been measured yet. zstd is
-available to ROS packages through `zstd_vendor`, which rosbag2 uses. A
-Python version of the codec stays useful as a reference in tests.
+- **Against a Python reference.** `test/splat_codec_reference.py`
+  implements both formats from this note, in numpy. On synthetic scenes that
+  reach every clamp, escape and edge case, the C++ and Python encoders
+  produce the same header and the same streams byte for byte, and each
+  decoder decodes both encoders' payloads to the same arrays bit for bit.
+  This holds on the Mac (clang, arm64) and on Shannon (GCC 11, x86-64, zstd
+  1.4.8). Exact agreement needs the library built without fused
+  multiply-adds, which its CMake file sets.
+- **Malformed payloads.** Every truncation of a payload is rejected, and
+  thousands of payloads with bytes changed at random decode or are rejected.
+  Run under AddressSanitizer and UndefinedBehaviorSanitizer, nothing reads
+  out of bounds.
+
+On the three maps of [What was measured](#what-was-measured), on Shannon
+(i9-14900KF, one thread):
+
+| Map | `int-step-zstd` | PSNR loss (vs uncompressed render) | `float32-shuffle-zstd` |
+|---|---|---|---|
+| 3DGS | 27.5 bytes, 8.57x | 0.06 dB (44.8 dB) | 1.19x, bit exact |
+| 2DGS | 29.6 bytes, 7.84x | 0.04 dB (46.1 dB) | 1.19x, bit exact |
+| Online map | 28.8 bytes, 8.20x | 0.03 dB (45.3 dB) | 1.20x, bit exact |
+
+These match the Python prototype's measurements above to within 0.1 bytes
+and 0.01 dB.
+
+**Chunks cost nothing.** Each map was also split into spatial chunks of at
+most 50,000 Gaussians (by halving along the longest axis), and each chunk
+encoded on its own. `int-step-zstd` stayed within 0.1 bytes per Gaussian of
+the whole map on all three. `float32-shuffle-zstd` got smaller, 1.20 to
+1.25x, since a chunk groups neighbours in its arrays.
+
+**Time.** Per chunk of 31,000 to 47,000 Gaussians, encoding took 10.6 to
+16.1 ms and decoding 2.7 to 3.7 ms. Scaled to 50,000 Gaussians that is
+16 to 17 ms to encode and 4 ms to decode, about 2 and 2.5 times faster than
+numpy. Whole maps were slower per Gaussian than chunks: the online map took
+0.85 s to encode and 0.29 s to decode in one message.
+
+- **Encoding** is mostly zstd level 3 on the higher SH coefficients. The
+  rest is reading the arrays in Morton order, which is random in memory;
+  the encoder prefetches ahead, which saved a quarter of the time on a 2 M
+  synthetic scene on the M3. zstd level 1, or a thread per stream, would cut it
+  further if a publisher needs it.
+- **Decoding** 4 ms per 50,000 Gaussians fits in a frame if the display
+  decodes one chunk per frame. It has yet to be timed inside the display.
 
 ## Open questions
 
@@ -617,7 +694,8 @@ Python version of the codec stays useful as a reference in tests.
   coefficients at 1/32 and 1/16, by eye on smooth gradients such as sky,
   not only by PSNR.
 - **A step per SH degree.** Degree 1 may deserve a finer step than degrees 2
-  and 3, as spz gives it more bits. The header would then carry three steps.
+  and 3, as spz gives it more bits. The header would then carry three steps,
+  which makes it a new format string.
 - **Expose the steps as plugin parameters.** They would be the publisher's
   quality setting, beside `format`.
 - **Bound the colours in the optimiser.** Unbounded colours now cost only
@@ -626,9 +704,6 @@ Python version of the codec stays useful as a reference in tests.
   would also bound them. Not tested.
 - **Measure positions in metres.** The 1/4096 step was checked in COLMAP
   units only. A metric map from a robot needs its own check.
-- **Measure the C++ codec.** Time the decoder inside the display, per chunk,
-  against the frame budget. Time the encoder, sort included, against the
-  publisher's rate.
-- **Chunk size.** Each chunk is encoded on its own, so its deltas and zstd
-  frames start afresh. How much a 50,000-Gaussian chunk loses against the
-  whole map was not measured.
+- **Time the decoder inside the display**, per chunk, against the frame
+  budget, and the encoder against the publisher's rate (see
+  [The C++ codec](#the-c-codec) for the times on their own).
