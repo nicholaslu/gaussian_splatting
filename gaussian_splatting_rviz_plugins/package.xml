@@ -3,9 +3,9 @@
 <package format="3">
   <name>gaussian_splatting_rviz_plugins</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
-  <maintainer email="uiuan@todo.todo">uiuan</maintainer>
-  <license>TODO: License declaration</license>
+  <description>RViz display for Gaussian splatting scenes (3DGS and 2DGS), sorted and culled on the GPU with Metal or OpenGL compute</description>
+  <maintainer email="nicholaslu1996@gmail.com">Lu Zhiyuan</maintainer>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

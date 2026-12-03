@@ -3,9 +3,9 @@
 <package format="3">
   <name>gaussian_splatting_msgs</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
-  <maintainer email="uiuan@todo.todo">uiuan</maintainer>
-  <license>TODO: License declaration</license>
+  <description>Messages for Gaussian splatting scenes: GaussianSplats, a map streamed in chunks (GaussianSplatsChunks), and the compressed forms of both</description>
+  <maintainer email="nicholaslu1996@gmail.com">Lu Zhiyuan</maintainer>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

@@ -232,7 +232,7 @@ OpenGL path differently.
 
 ## License
 
-Not yet chosen; the `package.xml` files do not declare one.
+Apache License 2.0; see [`LICENSE`](LICENSE).
 
 The GPU radix sort and compaction are adapted from
 [MetalSprocketsGaussianSplats](https://github.com/schwa/MetalSprocketsGaussianSplats)
