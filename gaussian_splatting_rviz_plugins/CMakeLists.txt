@@ -24,8 +24,10 @@ else()
 endif()
 
 add_library(${PROJECT_NAME} ${gaussian_splatting_library_type}
+  src/chunk_layout.cpp
   src/gaussian_splatting_display.cpp
   src/gpu_view_preparation.cpp
+  src/splat_renderer.cpp
 )
 
 # Linking the display into an application registers it through rviz_common's
@@ -248,6 +250,13 @@ if(BUILD_TESTING)
   # a copyright and license is added to all source files
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  # The renderer's packing of chunks into shared buffers, against a model of
+  # the data it moves; needs no GPU.
+  add_executable(test_chunk_layout test/test_chunk_layout.cpp src/chunk_layout.cpp)
+  target_include_directories(test_chunk_layout PRIVATE include)
+  target_compile_features(test_chunk_layout PRIVATE cxx_std_17)
+  add_test(NAME test_chunk_layout COMMAND test_chunk_layout)
 
   if(GSPLAT_METAL_PREPARATION AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # Runs the GPU kernels and the CPU path on identical synthetic views and

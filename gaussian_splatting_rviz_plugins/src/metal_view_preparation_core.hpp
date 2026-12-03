@@ -65,23 +65,45 @@ public:
   bool ready() const;
   const std::string & error() const;
 
-  // Sizes the scratch buffers for `count` splats, drawn with `index_count`
-  // indices each. Drops any scene data and both orders.
-  // `surfels` makes the draw stream ProjectedSurfel, for 2D discs
+  // Sizes every buffer for up to `capacity` splats, drawn with `index_count`
+  // indices each. Drops any scene data and both orders, and leaves no splats
+  // to prepare. `surfels` makes the draw stream ProjectedSurfel, for 2D discs
   // (TYPE_2DGS), rather than ProjectedInstance.
-  bool configure(std::uint32_t count, std::uint32_t index_count, bool surfels = false);
+  bool configure(std::uint32_t capacity, std::uint32_t index_count, bool surfels = false);
   bool surfels() const {return surfels_;}
   void clear();
 
-  // Copies scene data in, over the existing buffers when the sizes match.
-  // `last_user` is the most recent command buffer that read them: if it is
-  // already on the GPU the copy waits for it rather than racing it. Both orders
-  // are dropped, since their colours came from the old data.
+  // The calls below that write scene data take `last_user`, the most recent
+  // command buffer that read it: if that is already on the GPU the write
+  // waits for it rather than racing it. Each drops both orders, since their
+  // colours came from the old data.
+  //
+  // Replaces the scene: `record_count` splats, at most the capacity, become
+  // splats [0, record_count) and the count prepared.
   bool uploadStaticData(
     const SplatRecord * records, std::size_t record_count,
     const float * sh_dc, std::size_t sh_dc_floats,
     const float * sh_rest, std::size_t sh_rest_floats,
     id<MTLCommandBuffer> last_user);
+  // Overwrites splats [first, first + count) with `sh_coefficients` harmonic
+  // coefficients beyond the constant term each; every splat held must have
+  // the same number. The count prepared is left alone (see setCount()).
+  bool uploadRange(
+    std::uint32_t first, const SplatRecord * records, std::uint32_t count,
+    const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients,
+    id<MTLCommandBuffer> last_user);
+  // Copies splats [source, source + count) over [destination, destination +
+  // count), which must not overlap them.
+  bool moveRange(
+    std::uint32_t source, std::uint32_t destination, std::uint32_t count,
+    id<MTLCommandBuffer> last_user);
+  // Splats [0, count) are what preparation culls, sorts and draws; the rest of
+  // the capacity is never touched. Drops both orders.
+  bool setCount(std::uint32_t count);
+  // Reallocates for a new capacity, at least the count, keeping the splats
+  // held. The scratch is reallocated, so both orders are dropped, and the
+  // caller's instance buffer has to be replaced by one of the new size.
+  bool resize(std::uint32_t capacity, id<MTLCommandBuffer> last_user);
 
   // One preparation with an order built for `parameters` in this frame: the
   // same draw stream as the CPU path gives for that view.
@@ -132,7 +154,9 @@ public:
   // in keyBuffer() the input of a build that encodeSort() completes.
   void primeSortInput(std::uint32_t visible);
 
+  // The splats prepared, and how many the buffers hold.
   std::uint32_t count() const {return count_;}
+  std::uint32_t capacity() const {return capacity_;}
   // The newest complete order: its state, and its survivors in draw order as
   // OrderedSplat.
   id<MTLBuffer> stateBuffer() const;
@@ -162,6 +186,14 @@ private:
   // finish_order, then the order under way becomes the one drawn from.
   void completeBuild(id<MTLComputeCommandEncoder> encoder);
 
+  // Everything but the scene data, sized for capacity_.
+  bool allocateScratch();
+  // The scene buffers for capacity_ splats with `sh_coefficients` each; with
+  // `keep`, the first count_ splats are copied over from the old ones.
+  bool allocateScene(std::uint32_t sh_coefficients, bool keep);
+  void dropOrders();
+  static void waitFor(id<MTLCommandBuffer> last_user);
+
   id<MTLComputePipelineState> makePipeline(NSString * name, Dispatch dispatch);
   id<MTLBuffer> newBuffer(NSUInteger bytes, const char * label);
   bool fit(id<MTLBuffer> __strong & buffer, NSUInteger bytes, const char * label);
@@ -183,8 +215,15 @@ private:
   id<MTLComputePipelineState> finish_pipeline_ = nil;
   id<MTLComputePipelineState> recolour_pipeline_ = nil;
 
+  // The splats prepared and the splats the buffers hold: dispatches run over
+  // count_, buffers are sized for capacity_.
   std::uint32_t count_ = 0;
+  std::uint32_t capacity_ = 0;
   std::uint32_t tile_count_ = 0;
+  // Harmonic coefficients per splat in the scene buffers, which exist once
+  // scene_ is set.
+  std::uint32_t sh_coefficients_ = 0;
+  bool scene_ = false;
   std::uint32_t index_count_ = 0;
   std::uint32_t gather_width_ = 0;
   bool surfels_ = false;

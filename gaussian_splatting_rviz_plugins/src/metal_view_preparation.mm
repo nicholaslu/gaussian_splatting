@@ -89,7 +89,7 @@ public:
   }
 
   bool configure(
-    std::size_t count, std::uint32_t index_count,
+    std::size_t capacity, std::uint32_t index_count,
     const Ogre::HardwareVertexBufferSharedPtr & instance_buffer,
     const Ogre::Renderable * renderable) override
   {
@@ -98,14 +98,14 @@ public:
       error_ = core_ ? core_->error() : "Metal preparation core is unavailable";
       return false;
     }
-    if (count == 0 || count > std::numeric_limits<std::uint32_t>::max() || !instance_buffer ||
-      !renderable)
+    if (capacity == 0 || capacity > std::numeric_limits<std::uint32_t>::max() ||
+      !instance_buffer || !renderable)
     {
-      error_ = "Metal preparation needs a non-zero uint32 splat count, an instance buffer "
+      error_ = "Metal preparation needs a non-zero uint32 splat capacity, an instance buffer "
         "and a renderable";
       return false;
     }
-    if (!core_->configure(static_cast<std::uint32_t>(count), index_count, surfels_)) {
+    if (!core_->configure(static_cast<std::uint32_t>(capacity), index_count, surfels_)) {
       error_ = core_->error();
       return false;
     }
@@ -147,6 +147,45 @@ public:
       return false;
     }
     error_.clear();
+    return true;
+  }
+
+  bool uploadRange(
+    std::size_t first, const SplatRecord * records, std::size_t count,
+    const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients) override
+  {
+    const id<MTLCommandBuffer> last_user = last_user_;
+    return check(core_ && core_->uploadRange(
+             static_cast<std::uint32_t>(first), records, static_cast<std::uint32_t>(count),
+             sh_dc, sh_rest, sh_coefficients, last_user));
+  }
+
+  bool moveRange(std::size_t source, std::size_t destination, std::size_t count) override
+  {
+    const id<MTLCommandBuffer> last_user = last_user_;
+    return check(core_ && core_->moveRange(
+             static_cast<std::uint32_t>(source), static_cast<std::uint32_t>(destination),
+             static_cast<std::uint32_t>(count), last_user));
+  }
+
+  bool setCount(std::size_t count) override
+  {
+    return check(core_ && core_->setCount(static_cast<std::uint32_t>(count)));
+  }
+
+  bool resize(
+    std::size_t capacity, const Ogre::HardwareVertexBufferSharedPtr & instance_buffer) override
+  {
+    const id<MTLCommandBuffer> last_user = last_user_;
+    if (!instance_buffer || capacity > std::numeric_limits<std::uint32_t>::max() ||
+      !check(core_ && core_->resize(static_cast<std::uint32_t>(capacity), last_user)))
+    {
+      if (error_.empty()) {
+        error_ = "Metal preparation resize needs an instance buffer and a uint32 capacity";
+      }
+      return false;
+    }
+    instance_buffer_ = instance_buffer;
     return true;
   }
 
@@ -213,6 +252,16 @@ public:
   }
 
 private:
+  bool check(bool succeeded)
+  {
+    if (succeeded) {
+      error_.clear();
+    } else {
+      error_ = core_ ? core_->error() : "Metal preparation core is unavailable";
+    }
+    return succeeded;
+  }
+
   // The core already has the colour refresh setting from encode(); only the
   // profiled path, which encodes each stage itself, needs it passed down.
   bool encodeInFrame(

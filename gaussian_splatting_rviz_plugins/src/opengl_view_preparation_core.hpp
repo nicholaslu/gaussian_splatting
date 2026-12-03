@@ -84,20 +84,38 @@ public:
   // ballots rather than through shared memory.
   bool subgroupBallot() const {return subgroup_ballot_;}
 
-  // Sizes the scratch buffers for `count` splats, drawn with `index_count`
+  // Sizes every buffer for up to `capacity` splats, drawn with `index_count`
   // indices each, and projected as 2D Gaussian splats into ProjectedSurfel
   // instances with `surfels`, or else as 3D ones into ProjectedInstance. Drops
-  // any scene data and both orders.
-  bool configure(std::uint32_t count, std::uint32_t index_count, bool surfels = false);
+  // any scene data and both orders, and leaves no splats to prepare.
+  bool configure(std::uint32_t capacity, std::uint32_t index_count, bool surfels = false);
   bool surfels() const {return surfels_;}
   void clear();
 
-  // Copies scene data in. Both orders are dropped, since their colours came
-  // from the old data.
+  // Replaces the scene: `record_count` splats, at most the capacity, become
+  // splats [0, record_count) and the count prepared. Both orders are dropped,
+  // since their colours came from the old data.
   bool uploadStaticData(
     const SplatRecord * records, std::size_t record_count,
     const float * sh_dc, std::size_t sh_dc_floats,
     const float * sh_rest, std::size_t sh_rest_floats);
+  // Overwrites splats [first, first + count) with `sh_coefficients` harmonic
+  // coefficients beyond the constant term each; every splat held must have
+  // the same number. The count prepared is left alone (see setCount()), and
+  // both orders are dropped.
+  bool uploadRange(
+    std::uint32_t first, const SplatRecord * records, std::uint32_t count,
+    const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients);
+  // Copies splats [source, source + count) over [destination, destination +
+  // count), which must not overlap them. Both orders are dropped.
+  bool moveRange(std::uint32_t source, std::uint32_t destination, std::uint32_t count);
+  // Splats [0, count) are what preparation culls, sorts and draws; the rest of
+  // the capacity is never touched. Both orders are dropped.
+  bool setCount(std::uint32_t count);
+  // Reallocates for a new capacity, at least the count, keeping the splats
+  // held. The scratch is reallocated, so both orders are dropped, and the
+  // caller's instance buffer has to be replaced by one of the new size.
+  bool resize(std::uint32_t capacity);
 
   // One preparation with an order built for `parameters` now: the same draw
   // stream as the CPU path gives for that view. The draw stream goes to
@@ -135,7 +153,9 @@ public:
   // until one has. Polled at each encode without waiting.
   std::int64_t lastVisibleCount() const {return last_visible_;}
 
+  // The splats prepared, and how many the buffers hold.
   std::uint32_t count() const {return count_;}
+  std::uint32_t capacity() const {return capacity_;}
   // The newest complete order's state, and its survivors in draw order as
   // DrawnSplat.
   GLuint stateBuffer() const;
@@ -174,6 +194,13 @@ private:
   bool prepare(
     const ViewParameters & parameters, const ProjectionParameters & projection,
     GLuint instances, GLuint draw_arguments, bool clear_tail, bool incremental);
+  // Everything but the scene data, sized for capacity_.
+  bool allocateScratch();
+  void releaseScratch();
+  // The scene buffers for capacity_ splats with `sh_coefficients` each; with
+  // `keep`, the first count_ splats are copied over from the old ones.
+  bool allocateScene(std::uint32_t sh_coefficients, bool keep);
+  void dropOrders();
   bool checkScene(const ViewParameters & parameters);
   GLuint compile(const char * stage);
   GLuint newBuffer(std::size_t bytes, GLenum usage);
@@ -200,9 +227,17 @@ private:
   GLuint current_program_ = 0u;
   GLint64 max_storage_block_bytes_ = 0;
 
+  // The splats prepared and the splats the buffers hold, and the tiles each
+  // covers: dispatches run over count_, buffers are sized for capacity_.
   std::uint32_t count_ = 0u;
+  std::uint32_t capacity_ = 0u;
   bool surfels_ = false;
   std::uint32_t tile_count_ = 0u;
+  std::uint32_t capacity_tiles_ = 0u;
+  // Harmonic coefficients per splat in the scene buffers, which exist once
+  // scene_ is set.
+  std::uint32_t sh_coefficients_ = 0u;
+  bool scene_ = false;
   std::uint32_t index_count_ = 0u;
   std::size_t scratch_bytes_ = 0u;
 

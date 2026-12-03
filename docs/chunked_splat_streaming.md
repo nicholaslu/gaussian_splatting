@@ -30,6 +30,27 @@ reallocates every buffer whenever the primitive count changes (see
 [Display](#display)), and an optimising map's count changes with every
 densification.
 
+The table gives the median render-thread processing time per message, with
+the count held constant and with the count varying. The stream is
+`tools/stream_synthetic_splats.py` at SH degree 3. For the varying runs,
+`--vary-count 0.02` drops a random 1 to 2% of the splats from each message.
+The times come from `GSPLAT_TIMING_LOG`.
+
+| Splats | Metal, constant | Metal, varying | OpenGL, constant | OpenGL, varying |
+|---|---|---|---|---|
+| 0.5 M | 4.6 ms | 14.4 ms | 47.6 ms | 70.0 ms |
+| 2 M | 25.1 ms | 54.8 ms | 195.5 ms | 337.6 ms |
+
+- Metal is the Mac. OpenGL is Shannon (RTX 4090, the patched Ogre build).
+- A varying count makes RViz reallocate its buffers for every message. That
+  adds 10 to 30 ms on Metal and 22 to 142 ms on OpenGL, which is 1.5 to 3
+  times the work at a constant count.
+- At 4 M, too few messages arrived to measure. Over loopback a 960 MB message
+  took about 4 s.
+
+Capacity-based buffers (see [A shared renderer, extracted
+first](#a-shared-renderer-extracted-first)) remove this cost.
+
 ## Why the network case needs a new message
 
 A primitive at SH degree 3 is 236 bytes as `GaussianSplats` stores it, and 56
@@ -404,6 +425,63 @@ unchanged:
 - both Ogre builds on Shannon (`tools/check_linux_build.sh`);
 - the GL verifier.
 
+### The shared renderer as built
+
+`SplatRenderer` (`splat_renderer.hpp`) holds everything that was below
+`processMessage()`. `GaussianSplattingDisplay` keeps the subscription, the
+frame transform and the message timing, and replaces chunk 0 with each
+message.
+
+- **Layout.** `ChunkLayout` packs every chunk's primitives into
+  `[0, count)`.
+  - A chunk is appended at the end.
+  - Removing one fills each gap from the end of the buffers. Each fill is
+    one copy whose source and destination never overlap, so the GPU
+    backends do it in place: `glCopyBufferSubData` on OpenGL, a copy in
+    shared memory on Metal.
+  - A chunk can therefore end up in several ranges. Replacing it with the
+    same count writes over those ranges; replacing it with a different count
+    removes it and appends it again.
+  - With one chunk, removing it moves nothing, so the existing display never
+    moves data.
+- **Capacity.**
+  - The first content is allocated exactly, so a stream of constant size
+    uses no more memory than before.
+  - Outgrowing the buffers grows them to 1.25x what is needed, keeping the
+    content.
+  - After 10 s below half the capacity, the next replace shrinks it to fit.
+- **Backends.** `GpuViewPreparation` gained `uploadRange`, `moveRange`,
+  `setCount` and `resize`. Both cores size their buffers by capacity and
+  dispatch over the live count.
+  - On OpenGL, the first preparation clears instance slots up to the
+    capacity, so on stock Ogre, which draws every instance, slack is never
+    drawn stale.
+- **CPU fallback.** It now copies the harmonics into its own packed arrays
+  instead of pointing into the message. That costs a copy per message on the
+  fallback path only.
+
+Checks:
+
+- `test_chunk_layout`: 20,000 random replaces and removes against a model of
+  the data.
+- Both GPU verifiers gained a case with spare capacity. The scene arrives in
+  two ranges, one parked past the count and moved into place. The buffers
+  then grow keeping it, and the count drops below what they hold. It matches
+  the CPU reference exactly on Metal (M3) and OpenGL (RTX 4090, stock-Ogre
+  build).
+- `tools/check_linux_build.sh --verify` builds against both Ogres.
+
+Mac (M3, Metal), `GSPLAT_TIMING_LOG`, processing and drawn medians, before
+and after:
+
+| Stream | processing ms | drawn ms |
+|---|---|---|
+| 2x256x256 at 25 Hz | 1.61 → 1.60 | 43 → 39 |
+| 6x256x448 at 5 Hz | 5.31 → 5.27 | 125 → 124 |
+| 6x256x448 at 5 Hz, `--vary-count 0.02` | 13.1 → 5.3 | 125 → 124 |
+
+Frame times in a GUI RViz on Shannon were not measured.
+
 ### RViz defaults the chunk display has to change
 
 Checked in rviz 14.1.19 (Jazzy):
@@ -434,9 +512,11 @@ Checked in rviz 14.1.19 (Jazzy):
 ## Order of work
 
 1. **Measure.** Time what reallocating on a count change costs now, with
-   `tools/stream_synthetic_splats.py` alternating counts.
+   `tools/stream_synthetic_splats.py` alternating counts. Done: see
+   [Same machine](#same-machine).
 2. **Extract the shared renderer** with capacity-based buffers. Check the
-   existing display on Metal and both Ogre builds.
+   existing display on Metal and both Ogre builds. Done: see
+   [The shared renderer as built](#the-shared-renderer-as-built).
 3. **Freeze the messages and the codec.**
    - Add `GaussianSplatsChunk.msg`, `CompressedGaussianSplats.msg` and
      `CompressedGaussianSplatsChunk.msg`.

@@ -110,30 +110,46 @@ const std::string & MetalViewPreparationCore::error() const
 }
 
 bool MetalViewPreparationCore::configure(
-  std::uint32_t count, std::uint32_t index_count, bool surfels)
+  std::uint32_t capacity, std::uint32_t index_count, bool surfels)
 {
   clear();
   if (!ready()) {
     return false;
   }
-  if (count == 0) {
-    error_ = "Metal preparation requires a non-zero splat count";
+  if (capacity == 0) {
+    error_ = "Metal preparation requires a non-zero splat capacity";
     return false;
   }
 
-  count_ = count;
+  capacity_ = capacity;
   index_count_ = index_count;
   surfels_ = surfels;
-  tile_count_ = (count + kElementsPerTile - 1u) / kElementsPerTile;
   // Both survivor stages run from the same indirect arguments, sized for this.
   const id<MTLComputePipelineState> gather = surfels_ ? surfel_gather_pipeline_ : gather_pipeline_;
   gather_width_ = static_cast<std::uint32_t>(std::min<NSUInteger>(
       std::min(gather.maxTotalThreadsPerThreadgroup,
       shade_pipeline_.maxTotalThreadsPerThreadgroup), 256u));
+  if (!allocateScratch()) {
+    const std::string failure = error_;
+    clear();
+    error_ = failure;
+    return false;
+  }
+  error_.clear();
+  return true;
+}
 
-  const NSUInteger pairs = static_cast<NSUInteger>(count) * sizeof(std::uint32_t) * 2u;
-  const NSUInteger per_tile = static_cast<NSUInteger>(tile_count_) * sizeof(std::uint32_t);
+bool MetalViewPreparationCore::allocateScratch()
+{
+  const std::uint32_t capacity_tiles = (capacity_ + kElementsPerTile - 1u) / kElementsPerTile;
+  const NSUInteger pairs = static_cast<NSUInteger>(capacity_) * sizeof(std::uint32_t) * 2u;
+  const NSUInteger per_tile = static_cast<NSUInteger>(capacity_tiles) * sizeof(std::uint32_t);
   const NSUInteger tables = per_tile * kRadix;
+  const NSUInteger survivors = static_cast<NSUInteger>(capacity_) * sizeof(OrderedSplat);
+  // Released before the replacements are allocated, so a resize never holds
+  // two sets of scratch at once.
+  staged_ = tile_counts_ = tile_offsets_ = histograms_ = offsets_ = nil;
+  pairs_ = slots_ = drawn_ = slot_draws_ = nil;
   staged_ = newBuffer(pairs, "staged keys");
   tile_counts_ = newBuffer(per_tile, "tile survivor counts");
   tile_offsets_ = newBuffer(per_tile, "tile survivor offsets");
@@ -141,12 +157,11 @@ bool MetalViewPreparationCore::configure(
   offsets_ = newBuffer(tables, "radix offsets");
   totals_ = newBuffer(kRadix * sizeof(std::uint32_t), "radix totals");
   digit_bases_ = newBuffer(kRadix * sizeof(std::uint32_t), "radix digit bases");
-  const NSUInteger survivors = static_cast<NSUInteger>(count) * sizeof(OrderedSplat);
   pairs_ = newBuffer(pairs, "key/slot pairs");
   slots_ = newBuffer(survivors, "survivors by slot");
   drawn_ = newBuffer(survivors, "survivors in draw order");
   slot_draws_ = newBuffer(
-    static_cast<NSUInteger>(count) * sizeof(std::uint32_t) * 2u, "slot splats and positions");
+    static_cast<NSUInteger>(capacity_) * sizeof(std::uint32_t) * 2u, "slot splats and positions");
   bool allocated = staged_ && tile_counts_ && tile_offsets_ && histograms_ && offsets_ &&
     totals_ && digit_bases_ && pairs_ && slots_ && drawn_ && slot_draws_;
   for (Order & order : orders_) {
@@ -158,23 +173,20 @@ bool MetalViewPreparationCore::configure(
       std::memset(order.state.contents, 0, sizeof(State));
     }
   }
-  if (!allocated) {
-    const std::string failure = error_;
-    clear();
-    error_ = failure;
-    return false;
-  }
-  error_.clear();
-  return true;
+  dropOrders();
+  return allocated;
 }
 
 void MetalViewPreparationCore::clear()
 {
   count_ = 0;
+  capacity_ = 0;
   tile_count_ = 0;
   index_count_ = 0;
   gather_width_ = 0;
   surfels_ = false;
+  sh_coefficients_ = 0;
+  scene_ = false;
   splats_ = nil;
   sh_dc_ = nil;
   sh_rest_ = nil;
@@ -189,14 +201,69 @@ void MetalViewPreparationCore::clear()
   slots_ = nil;
   drawn_ = nil;
   slot_draws_ = nil;
-  colour_frame_ = 0;
-  refreshable_ = false;
   for (Order & order : orders_) {
     order = Order{};
   }
+  dropOrders();
+}
+
+void MetalViewPreparationCore::dropOrders()
+{
+  colour_frame_ = 0;
+  refreshable_ = false;
   current_ = -1;
   building_ = -1;
   build_step_ = 0;
+}
+
+void MetalViewPreparationCore::waitFor(id<MTLCommandBuffer> last_user)
+{
+  // A pass that has been committed but has not finished may be reading the
+  // scene, so wait that one out. One still being encoded has not started, and
+  // will simply read the new data.
+  if (last_user) {
+    const MTLCommandBufferStatus status = last_user.status;
+    if (status == MTLCommandBufferStatusCommitted || status == MTLCommandBufferStatusScheduled) {
+      [last_user waitUntilCompleted];
+    }
+  }
+}
+
+bool MetalViewPreparationCore::allocateScene(std::uint32_t sh_coefficients, bool keep)
+{
+  const NSUInteger record_bytes = static_cast<NSUInteger>(capacity_) * sizeof(SplatRecord);
+  const NSUInteger dc_bytes = static_cast<NSUInteger>(capacity_) * 3u * sizeof(float);
+  const NSUInteger rest_bytes =
+    static_cast<NSUInteger>(capacity_) * sh_coefficients * 3u * sizeof(float);
+  if (!keep || !scene_ || count_ == 0) {
+    // Nothing to carry over: fit() reuses buffers already of the right size,
+    // and releases the old ones before allocating, so an old and a new copy of
+    // the scene are never both held at once.
+    if (!fit(splats_, record_bytes, "splat records") || !fit(sh_dc_, dc_bytes, "SH DC") ||
+      !fit(sh_rest_, rest_bytes, "SH rest"))
+    {
+      return false;
+    }
+  } else {
+    const std::size_t sizes[3] = {
+      sizeof(SplatRecord), 3u * sizeof(float), std::size_t(sh_coefficients_) * 3u * sizeof(float)};
+    const NSUInteger bytes[3] = {record_bytes, dc_bytes, rest_bytes};
+    const char * labels[3] = {"splat records", "SH DC", "SH rest"};
+    id<MTLBuffer> __strong * buffers[3] = {&splats_, &sh_dc_, &sh_rest_};
+    for (int i = 0; i < 3; ++i) {
+      id<MTLBuffer> replacement = newBuffer(bytes[i], labels[i]);
+      if (!replacement) {
+        return false;
+      }
+      if (sizes[i] > 0 && *buffers[i]) {
+        std::memcpy(replacement.contents, (*buffers[i]).contents, count_ * sizes[i]);
+      }
+      *buffers[i] = replacement;
+    }
+  }
+  sh_coefficients_ = sh_coefficients;
+  scene_ = true;
+  return true;
 }
 
 bool MetalViewPreparationCore::uploadStaticData(
@@ -205,44 +272,118 @@ bool MetalViewPreparationCore::uploadStaticData(
   const float * sh_rest, std::size_t sh_rest_floats,
   id<MTLCommandBuffer> last_user)
 {
-  if (!ready() || count_ == 0) {
+  if (!ready() || capacity_ == 0) {
     error_ = "Metal static upload called before configuration";
     return false;
   }
-  if (!records || record_count != count_ || !sh_dc ||
-    sh_dc_floats != static_cast<std::size_t>(count_) * 3u)
+  if (!records || record_count == 0 || record_count > capacity_ || !sh_dc ||
+    sh_dc_floats != record_count * 3u || sh_rest_floats % (record_count * 3u) != 0u ||
+    (sh_rest_floats > 0u && !sh_rest))
   {
-    error_ = "Metal static upload does not match the configured splat count";
+    error_ = "Metal static upload does not match the configured splat capacity";
     return false;
   }
+  const auto count = static_cast<std::uint32_t>(record_count);
+  const auto coefficients = static_cast<std::uint32_t>(sh_rest_floats / (record_count * 3u));
+  waitFor(last_user);
+  if (!allocateScene(coefficients, false)) {
+    return false;
+  }
+  return uploadRange(0u, records, count, sh_dc, sh_rest, coefficients, nil) && setCount(count);
+}
 
-  // A pass that has been committed but has not finished may be reading these
-  // buffers, so wait that one out. One still being encoded has not started,
-  // and will simply read the new data.
-  if (last_user) {
-    const MTLCommandBufferStatus status = last_user.status;
-    if (status == MTLCommandBufferStatusCommitted || status == MTLCommandBufferStatusScheduled) {
-      [last_user waitUntilCompleted];
+bool MetalViewPreparationCore::uploadRange(
+  std::uint32_t first, const SplatRecord * records, std::uint32_t count,
+  const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients,
+  id<MTLCommandBuffer> last_user)
+{
+  if (!ready() || capacity_ == 0 || !records || !sh_dc || (sh_coefficients > 0u && !sh_rest) ||
+    std::size_t(first) + count > capacity_)
+  {
+    error_ = "Metal range upload lies outside the configured splat capacity";
+    return false;
+  }
+  waitFor(last_user);
+  if (!scene_ || sh_coefficients != sh_coefficients_) {
+    if (scene_ && count_ > 0u && !(first == 0u && count >= count_)) {
+      error_ = "Metal range upload changes the harmonic degree of the splats held";
+      return false;
+    }
+    if (!allocateScene(sh_coefficients, false)) {
+      return false;
     }
   }
+  const std::size_t rest_floats = std::size_t(sh_coefficients) * 3u;
+  std::memcpy(
+    static_cast<SplatRecord *>(splats_.contents) + first, records, count * sizeof(SplatRecord));
+  std::memcpy(
+    static_cast<float *>(sh_dc_.contents) + std::size_t(first) * 3u, sh_dc,
+    std::size_t(count) * 3u * sizeof(float));
+  if (rest_floats > 0u) {
+    std::memcpy(
+      static_cast<float *>(sh_rest_.contents) + std::size_t(first) * rest_floats, sh_rest,
+      std::size_t(count) * rest_floats * sizeof(float));
+  }
+  dropOrders();
+  error_.clear();
+  return true;
+}
 
-  const NSUInteger record_bytes = static_cast<NSUInteger>(count_) * sizeof(SplatRecord);
-  const NSUInteger dc_bytes = sh_dc_floats * sizeof(float);
-  const NSUInteger rest_bytes = sh_rest_floats * sizeof(float);
-  if (!fit(splats_, record_bytes, "splat records") || !fit(sh_dc_, dc_bytes, "SH DC") ||
-    !fit(sh_rest_, rest_bytes, "SH rest"))
+bool MetalViewPreparationCore::moveRange(
+  std::uint32_t source, std::uint32_t destination, std::uint32_t count,
+  id<MTLCommandBuffer> last_user)
+{
+  if (!scene_ || std::size_t(source) + count > capacity_ ||
+    std::size_t(destination) + count > capacity_ ||
+    (source < destination + count && destination < source + count && count > 0u))
   {
+    error_ = "Metal range move is outside the capacity or overlaps itself";
     return false;
   }
-  std::memcpy(splats_.contents, records, record_bytes);
-  std::memcpy(sh_dc_.contents, sh_dc, dc_bytes);
-  if (sh_rest && rest_bytes > 0) {
-    std::memcpy(sh_rest_.contents, sh_rest, rest_bytes);
+  waitFor(last_user);
+  // Shared storage: the CPU moves it once the GPU is done with it.
+  const std::size_t sizes[3] = {
+    sizeof(SplatRecord), 3u * sizeof(float), std::size_t(sh_coefficients_) * 3u * sizeof(float)};
+  id<MTLBuffer> buffers[3] = {splats_, sh_dc_, sh_rest_};
+  for (int i = 0; i < 3; ++i) {
+    if (sizes[i] > 0 && count > 0) {
+      auto * bytes = static_cast<std::uint8_t *>(buffers[i].contents);
+      std::memcpy(bytes + destination * sizes[i], bytes + source * sizes[i], count * sizes[i]);
+    }
   }
-  // The orders' colours and survivors belong to the old data.
-  current_ = -1;
-  building_ = -1;
-  build_step_ = 0;
+  dropOrders();
+  error_.clear();
+  return true;
+}
+
+bool MetalViewPreparationCore::setCount(std::uint32_t count)
+{
+  if (count == 0 || count > capacity_ || !scene_) {
+    error_ = "Metal preparation count is zero, past the capacity, or has no scene";
+    return false;
+  }
+  count_ = count;
+  tile_count_ = (count_ + kElementsPerTile - 1u) / kElementsPerTile;
+  dropOrders();
+  return true;
+}
+
+bool MetalViewPreparationCore::resize(std::uint32_t capacity, id<MTLCommandBuffer> last_user)
+{
+  if (capacity_ == 0 || capacity == 0 || capacity < count_) {
+    error_ = "Metal preparation resized below its count, or before configuration";
+    return false;
+  }
+  waitFor(last_user);
+  const std::uint32_t old_capacity = capacity_;
+  capacity_ = capacity;
+  if (scene_ && !allocateScene(sh_coefficients_, true)) {
+    capacity_ = old_capacity;
+    return false;
+  }
+  if (!allocateScratch()) {
+    return false;
+  }
   error_.clear();
   return true;
 }
@@ -256,10 +397,8 @@ bool MetalViewPreparationCore::encodeCull(
     error_ = "Metal view preparation is not fully configured";
     return false;
   }
-  const NSUInteger rest_needed =
-    static_cast<NSUInteger>(count_) * parameters.sh_coefficients * 3u * sizeof(float);
-  if (parameters.sh_coefficients > 15u || sh_rest_.length < rest_needed) {
-    error_ = "uploaded SH coefficients do not cover the requested degree";
+  if (parameters.sh_coefficients > 15u || parameters.sh_coefficients != sh_coefficients_) {
+    error_ = "uploaded SH coefficients do not match the requested degree";
     return false;
   }
   // The order not being drawn from.

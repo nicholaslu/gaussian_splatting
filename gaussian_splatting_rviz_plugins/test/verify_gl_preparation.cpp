@@ -407,6 +407,74 @@ int verifyIncremental(
   return failures;
 }
 
+// Buffers with room to spare, as the display allocates them: the scene arrives
+// in two ranges, one parked past the count and then moved into place, so the
+// slack holds stale splats that must not be drawn; the buffers then grow,
+// keeping the scene, and the count drops below what they hold.
+int verifyCapacity(
+  Context & context, const Scene & scene, std::uint32_t flags, float far_clip, float dx,
+  float dy, float dz, const ProjectionParameters & projection)
+{
+  OpenGlViewPreparationCore & core = *context.core;
+  const std::uint32_t count = scene.count;
+  const std::uint32_t half = count / 2;
+  const std::uint32_t upper = count - half;
+  const std::uint32_t capacity = count + upper + 7;
+  const std::size_t stride = std::size_t(scene.coefficients) * 3;
+  const auto rest = [&](std::uint32_t first) -> const float * {
+      return scene.rest.empty() ? nullptr : scene.rest.data() + first * stride;
+    };
+  const auto allocate = [&](std::uint32_t slots) {
+      if (context.instances) {
+        glDeleteBuffers(1, &context.instances);
+      }
+      glGenBuffers(1, &context.instances);
+      glBindBuffer(GL_ARRAY_BUFFER, context.instances);
+      glBufferData(
+        GL_ARRAY_BUFFER, GLsizeiptr(std::size_t(slots) * sizeof(ProjectedInstance)), nullptr,
+        GL_DYNAMIC_COPY);
+      glBindBuffer(GL_ARRAY_BUFFER, 0);
+    };
+  const auto fail = [&](const char * what) {
+      std::printf("  %-32s FAIL: %s\n", what, core.error().c_str());
+      return 1;
+    };
+  if (!core.configure(capacity, kIndexCount, false)) {
+    return fail("capacity: configure");
+  }
+  context.surfels = false;
+  allocate(capacity);
+  if (!core.uploadRange(
+      count, scene.records.data() + half, upper, scene.dc.data() + std::size_t(half) * 3,
+      rest(half), scene.coefficients) ||
+    !core.uploadRange(0, scene.records.data(), half, scene.dc.data(), rest(0), scene.coefficients) ||
+    !core.moveRange(count, half, upper) || !core.setCount(count))
+  {
+    return fail("capacity: ranges and a move");
+  }
+  const ViewParameters view = makeView(scene, flags, far_clip, dx, dy, dz);
+  int failures = !verify("  slack, ranges and a move", context, scene, view, projection);
+
+  if (!core.resize(capacity * 2)) {
+    return failures + fail("capacity: resize");
+  }
+  allocate(capacity * 2);
+  failures += !verify("  grown, scene kept", context, scene, view, projection);
+
+  Scene fewer = scene;
+  fewer.count = count - count / 5;
+  fewer.records.resize(fewer.count);
+  fewer.dc.resize(std::size_t(fewer.count) * 3);
+  fewer.rest.resize(std::size_t(fewer.count) * stride);
+  if (!core.setCount(fewer.count)) {
+    return failures + fail("capacity: fewer");
+  }
+  failures += !verify(
+    "  fewer than held", context, fewer, makeView(fewer, flags, far_clip, dx, dy, dz),
+    projection);
+  return failures;
+}
+
 void timeStages(
   Context & context, const ViewParameters & view, const ProjectionParameters & projection)
 {
@@ -587,6 +655,9 @@ int main(int argc, char ** argv)
       ProjectionParameters thinned = projection;
       thinned.min_contribution = 20.0f;
       failures += !verify("  minimum contribution 20", context, scene, view, thinned);
+
+      failures += verifyCapacity(
+        context, scene, c.flags, c.far_clip, c.dx, c.dy, c.dz, projection);
     }
     if (!quick && c.count == kGardenCount) {
       timeStages(context, view, projection);

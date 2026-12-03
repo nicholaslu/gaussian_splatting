@@ -42,15 +42,40 @@ public:
   // cannot prepare discs returns false, changing nothing.
   virtual bool setSurfels(bool surfels) {return !surfels;}
 
+  // Sizes everything for up to `capacity` primitives, written as instances
+  // into `instance_buffer` (of that many) and drawn by `renderable`. Holds no
+  // scene, and prepares nothing, until data is uploaded.
   virtual bool configure(
-    std::size_t count, std::uint32_t index_count,
+    std::size_t capacity, std::uint32_t index_count,
     const Ogre::HardwareVertexBufferSharedPtr & instance_buffer,
     const Ogre::Renderable * renderable) = 0;
 
+  // Replaces the scene: `record_count` primitives, at most the capacity,
+  // become primitives [0, record_count) and the count prepared.
   virtual bool uploadStaticData(
     const SplatRecord * records, std::size_t record_count,
     const float * sh_dc, std::size_t sh_dc_floats,
     const float * sh_rest, std::size_t sh_rest_floats) = 0;
+
+  // Overwrites primitives [first, first + count), with `sh_coefficients`
+  // harmonic coefficients beyond the constant term each, the same for every
+  // primitive held. The count prepared is left alone.
+  virtual bool uploadRange(
+    std::size_t first, const SplatRecord * records, std::size_t count,
+    const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients) = 0;
+
+  // Copies primitives [source, source + count) over [destination, destination
+  // + count), which must not overlap them.
+  virtual bool moveRange(std::size_t source, std::size_t destination, std::size_t count) = 0;
+
+  // Primitives [0, count) are what is culled, sorted and drawn; the rest of
+  // the capacity is slack that preparation never touches.
+  virtual bool setCount(std::size_t count) = 0;
+
+  // A new capacity, at least the count, keeping the primitives held, with
+  // `instance_buffer` of the new size in place of the old one.
+  virtual bool resize(
+    std::size_t capacity, const Ogre::HardwareVertexBufferSharedPtr & instance_buffer) = 0;
 
   // One preparation. A full one builds a draw order for `parameters` and
   // draws from it. An incremental one takes one step of building the next

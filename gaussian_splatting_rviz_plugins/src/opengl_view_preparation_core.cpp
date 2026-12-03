@@ -314,32 +314,45 @@ void OpenGlViewPreparationCore::setProfiling(bool enabled)
 }
 
 bool OpenGlViewPreparationCore::configure(
-  std::uint32_t count, std::uint32_t index_count, bool surfels)
+  std::uint32_t capacity, std::uint32_t index_count, bool surfels)
 {
   clear();
   if (!ready()) {
     return false;
   }
-  if (count == 0) {
-    error_ = "OpenGL preparation requires a non-zero splat count";
+  if (capacity == 0) {
+    error_ = "OpenGL preparation requires a non-zero splat capacity";
     return false;
   }
 
-  count_ = count;
+  capacity_ = capacity;
   index_count_ = index_count;
   surfels_ = surfels;
-  tile_count_ = (count_ + kElementsPerTile - 1u) / kElementsPerTile;
-  const std::size_t pair_bytes = std::size_t(count) * sizeof(std::uint32_t) * 2u;
-  const std::size_t survivor_bytes = std::size_t(count) * sizeof(DrawnSplat);
-  const std::size_t tile_bytes = static_cast<std::size_t>(tile_count_) * sizeof(std::uint32_t);
+  if (!allocateScratch()) {
+    const std::string failure = error_;
+    clear();
+    error_ = failure;
+    return false;
+  }
+  last_visible_ = -1;
+  error_.clear();
+  return true;
+}
+
+bool OpenGlViewPreparationCore::allocateScratch()
+{
+  releaseScratch();
+  capacity_tiles_ = (capacity_ + kElementsPerTile - 1u) / kElementsPerTile;
+  const std::size_t pair_bytes = std::size_t(capacity_) * sizeof(std::uint32_t) * 2u;
+  const std::size_t survivor_bytes = std::size_t(capacity_) * sizeof(DrawnSplat);
+  const std::size_t tile_bytes = static_cast<std::size_t>(capacity_tiles_) * sizeof(std::uint32_t);
   const std::size_t table_bytes = tile_bytes * kRadix;
   // The instance buffer is the caller's, but bound as a storage block here.
   const std::size_t instance_bytes =
-    std::size_t(count) * (surfels ? sizeof(ProjectedSurfel) : sizeof(ProjectedInstance));
+    std::size_t(capacity_) * (surfels_ ? sizeof(ProjectedSurfel) : sizeof(ProjectedInstance));
   for (std::size_t bytes : {pair_bytes, survivor_bytes, table_bytes, instance_bytes}) {
     if (!fitsStorageBlock(bytes)) {
       error_ = "scene requires an SSBO larger than GL_MAX_SHADER_STORAGE_BLOCK_SIZE";
-      clear();
       return false;
     }
   }
@@ -354,8 +367,8 @@ bool OpenGlViewPreparationCore::configure(
   pairs_ = newBuffer(pair_bytes, GL_DYNAMIC_COPY);
   slots_ = newBuffer(survivor_bytes, GL_DYNAMIC_COPY);
   drawn_ = newBuffer(survivor_bytes, GL_DYNAMIC_COPY);
-  colours_ = newBuffer(std::size_t(count) * sizeof(float) * 4u, GL_DYNAMIC_COPY);
-  slot_draws_ = newBuffer(std::size_t(count) * sizeof(std::uint32_t) * 2u, GL_DYNAMIC_COPY);
+  colours_ = newBuffer(std::size_t(capacity_) * sizeof(float) * 4u, GL_DYNAMIC_COPY);
+  slot_draws_ = newBuffer(std::size_t(capacity_) * sizeof(std::uint32_t) * 2u, GL_DYNAMIC_COPY);
   frame_view_parameters_ = newBuffer(sizeof(ViewParameters), GL_STREAM_DRAW);
   instance_state_ = newBuffer(sizeof(std::uint32_t) * 3u, GL_DYNAMIC_COPY);
   clear_dispatch_ = newBuffer(sizeof(DispatchArguments), GL_DYNAMIC_COPY);
@@ -381,28 +394,29 @@ bool OpenGlViewPreparationCore::configure(
     allocated = allocated && readback.buffer;
   }
   if (!allocated) {
-    const std::string failure = error_.empty() ? "allocating OpenGL preparation buffers" : error_;
-    clear();
-    error_ = failure;
+    if (error_.empty()) {
+      error_ = "allocating OpenGL preparation buffers";
+    }
     return false;
   }
   scratch_bytes_ = 2u * pair_bytes + 2u * survivor_bytes +
-    std::size_t(count) * (sizeof(float) * 4u + 2u * sizeof(std::uint32_t)) + 2u * tile_bytes +
-    2u * table_bytes + 2u * kRadix * sizeof(std::uint32_t);
+    std::size_t(capacity_) * (sizeof(float) * 4u + 2u * sizeof(std::uint32_t)) +
+    2u * tile_bytes + 2u * table_bytes + 2u * kRadix * sizeof(std::uint32_t);
 
-  // Every slot counts as written, so the first preparation that clears the
-  // tail empties whatever an instance buffer was allocated holding.
-  const std::uint32_t instances[3] = {0u, count_, 0u};
+  // Every slot of the capacity counts as written, so the first preparation
+  // that clears the tail empties whatever an instance buffer was allocated
+  // holding, slack included. Slots past the visible count stay empty after
+  // that, which is what lets the count grow without drawing stale slots.
+  const std::uint32_t instances[3] = {0u, capacity_, 0u};
   updateBuffer(instance_state_, instances, sizeof(instances));
   const DrawIndexedArguments empty{index_count_, 0u, 0u, 0u, 0u};
   updateBuffer(draw_arguments_, &empty, sizeof(empty));
   glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-  last_visible_ = -1;
-  error_.clear();
+  dropOrders();
   return true;
 }
 
-void OpenGlViewPreparationCore::clear()
+void OpenGlViewPreparationCore::releaseScratch()
 {
   for (Readback & readback : readbacks_) {
     if (readback.fence) {
@@ -414,7 +428,7 @@ void OpenGlViewPreparationCore::clear()
       readback.buffer = 0u;
     }
   }
-  std::vector<GLuint *> buffers = {&splats_, &sh_dc_, &sh_rest_, &staged_, &tile_counts_,
+  std::vector<GLuint *> buffers = {&staged_, &tile_counts_,
     &tile_offsets_, &histograms_, &offsets_, &totals_, &digit_bases_, &pairs_, &slots_,
     &drawn_, &colours_, &slot_draws_, &instance_state_, &clear_dispatch_,
     &draw_arguments_, &view_parameters_, &frame_view_parameters_, &projection_parameters_};
@@ -429,13 +443,33 @@ void OpenGlViewPreparationCore::clear()
       *buffer = 0u;
     }
   }
+  capacity_tiles_ = 0u;
+  scratch_bytes_ = 0u;
+  readback_cursor_ = 0u;
+}
+
+void OpenGlViewPreparationCore::clear()
+{
+  releaseScratch();
+  for (GLuint * buffer : {&splats_, &sh_dc_, &sh_rest_}) {
+    if (*buffer != 0u) {
+      glDeleteBuffers(1, buffer);
+      *buffer = 0u;
+    }
+  }
   count_ = 0u;
+  capacity_ = 0u;
   tile_count_ = 0u;
   index_count_ = 0u;
   surfels_ = false;
-  scratch_bytes_ = 0u;
-  readback_cursor_ = 0u;
+  sh_coefficients_ = 0u;
+  scene_ = false;
   last_visible_ = -1;
+  dropOrders();
+}
+
+void OpenGlViewPreparationCore::dropOrders()
+{
   current_ = -1;
   building_ = -1;
   build_step_ = 0;
@@ -443,43 +477,192 @@ void OpenGlViewPreparationCore::clear()
   refreshable_ = false;
 }
 
+bool OpenGlViewPreparationCore::allocateScene(std::uint32_t sh_coefficients, bool keep)
+{
+  if (sh_coefficients > 15u) {
+    error_ = "OpenGL preparation supports spherical harmonics through degree 3";
+    return false;
+  }
+  const std::size_t record_bytes = std::size_t(capacity_) * sizeof(SplatRecord);
+  const std::size_t dc_bytes = std::size_t(capacity_) * 3u * sizeof(float);
+  // Never empty, so that degree 0 still binds a buffer.
+  const std::size_t rest_bytes = std::max<std::size_t>(
+    std::size_t(capacity_) * sh_coefficients * 3u * sizeof(float), sizeof(float));
+  if (!fitsStorageBlock(record_bytes) || !fitsStorageBlock(dc_bytes) ||
+    !fitsStorageBlock(rest_bytes))
+  {
+    error_ = "splat or SH data exceeds GL_MAX_SHADER_STORAGE_BLOCK_SIZE";
+    return false;
+  }
+  const std::size_t kept = keep && scene_ ? count_ : 0u;
+  const std::size_t sizes[3] = {
+    sizeof(SplatRecord), 3u * sizeof(float), std::size_t(sh_coefficients) * 3u * sizeof(float)};
+  const std::size_t bytes[3] = {record_bytes, dc_bytes, rest_bytes};
+  GLuint * buffers[3] = {&splats_, &sh_dc_, &sh_rest_};
+  for (int i = 0; i < 3; ++i) {
+    // The replacement is allocated before the old one is released only when
+    // there is something to copy over.
+    GLuint replacement = newBuffer(bytes[i], GL_STATIC_DRAW);
+    if (!replacement) {
+      return false;
+    }
+    if (kept > 0u && sizes[i] > 0u && *buffers[i] != 0u) {
+      glBindBuffer(GL_COPY_READ_BUFFER, *buffers[i]);
+      glBindBuffer(GL_COPY_WRITE_BUFFER, replacement);
+      glCopyBufferSubData(
+        GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+        static_cast<GLsizeiptr>(kept * sizes[i]));
+    }
+    if (*buffers[i] != 0u) {
+      glDeleteBuffers(1, buffers[i]);
+    }
+    *buffers[i] = replacement;
+  }
+  glBindBuffer(GL_COPY_READ_BUFFER, 0);
+  glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  sh_coefficients_ = sh_coefficients;
+  scene_ = true;
+  if (glGetError() != GL_NO_ERROR) {
+    error_ = "allocating the OpenGL scene buffers failed";
+    return false;
+  }
+  return true;
+}
+
 bool OpenGlViewPreparationCore::uploadStaticData(
   const SplatRecord * records, std::size_t record_count,
   const float * sh_dc, std::size_t sh_dc_floats,
   const float * sh_rest, std::size_t sh_rest_floats)
 {
-  if (count_ == 0 || !records || record_count != count_ || !sh_dc ||
-    sh_dc_floats != static_cast<std::size_t>(count_) * 3u)
+  if (capacity_ == 0 || !records || record_count == 0 || record_count > capacity_ || !sh_dc ||
+    sh_dc_floats != record_count * 3u || sh_rest_floats % (record_count * 3u) != 0u ||
+    (sh_rest_floats > 0u && !sh_rest))
   {
-    error_ = "OpenGL static upload does not match the configured splat count";
+    error_ = "OpenGL static upload does not match the configured splat capacity";
     return false;
   }
-  const std::size_t record_bytes = record_count * sizeof(SplatRecord);
-  const std::size_t dc_bytes = sh_dc_floats * sizeof(float);
-  const std::size_t rest_bytes = sh_rest_floats * sizeof(float);
-  if (!fitsStorageBlock(record_bytes) || !fitsStorageBlock(dc_bytes) ||
-    !fitsStorageBlock(std::max<std::size_t>(rest_bytes, sizeof(float))))
-  {
-    error_ = "splat or SH data exceeds GL_MAX_SHADER_STORAGE_BLOCK_SIZE";
+  const auto count = static_cast<std::uint32_t>(record_count);
+  const auto coefficients = static_cast<std::uint32_t>(sh_rest_floats / (record_count * 3u));
+  // Fresh storage for the whole scene, as glBufferData with the data used to
+  // give: the driver need not wait for frames still reading the old scene.
+  if (!allocateScene(coefficients, false)) {
     return false;
   }
-  if (!uploadBuffer(splats_, records, record_bytes, GL_STATIC_DRAW) ||
-    !uploadBuffer(sh_dc_, sh_dc, dc_bytes, GL_STATIC_DRAW))
+  return uploadRange(0u, records, count, sh_dc, sh_rest, coefficients) && setCount(count);
+}
+
+bool OpenGlViewPreparationCore::uploadRange(
+  std::uint32_t first, const SplatRecord * records, std::uint32_t count,
+  const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients)
+{
+  if (capacity_ == 0 || !records || !sh_dc || (sh_coefficients > 0u && !sh_rest) ||
+    std::size_t(first) + count > capacity_)
   {
+    error_ = "OpenGL range upload lies outside the configured splat capacity";
     return false;
   }
-  const float zero = 0.0f;
-  if (!uploadBuffer(
-      sh_rest_, rest_bytes > 0 ? static_cast<const void *>(sh_rest) : &zero,
-      std::max<std::size_t>(rest_bytes, sizeof(float)), GL_STATIC_DRAW))
-  {
+  if (!scene_ || sh_coefficients != sh_coefficients_) {
+    if (scene_ && count_ > 0u && !(first == 0u && count >= count_)) {
+      error_ = "OpenGL range upload changes the harmonic degree of the splats held";
+      return false;
+    }
+    if (!allocateScene(sh_coefficients, false)) {
+      return false;
+    }
+  }
+  if (count > 0u) {
+    const std::size_t rest_floats = std::size_t(sh_coefficients) * 3u;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, splats_);
+    glBufferSubData(
+      GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(std::size_t(first) * sizeof(SplatRecord)),
+      static_cast<GLsizeiptr>(std::size_t(count) * sizeof(SplatRecord)), records);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, sh_dc_);
+    glBufferSubData(
+      GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(std::size_t(first) * 3u * sizeof(float)),
+      static_cast<GLsizeiptr>(std::size_t(count) * 3u * sizeof(float)), sh_dc);
+    if (rest_floats > 0u) {
+      glBindBuffer(GL_SHADER_STORAGE_BUFFER, sh_rest_);
+      glBufferSubData(
+        GL_SHADER_STORAGE_BUFFER,
+        static_cast<GLintptr>(std::size_t(first) * rest_floats * sizeof(float)),
+        static_cast<GLsizeiptr>(std::size_t(count) * rest_floats * sizeof(float)), sh_rest);
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  }
+  if (glGetError() != GL_NO_ERROR) {
+    error_ = "uploading an OpenGL preparation buffer failed";
     return false;
   }
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
   // The orders' colours and survivors belong to the old data.
-  current_ = -1;
-  building_ = -1;
-  build_step_ = 0;
+  dropOrders();
+  error_.clear();
+  return true;
+}
+
+bool OpenGlViewPreparationCore::moveRange(
+  std::uint32_t source, std::uint32_t destination, std::uint32_t count)
+{
+  if (!scene_ || std::size_t(source) + count > capacity_ ||
+    std::size_t(destination) + count > capacity_ ||
+    (source < destination + count && destination < source + count && count > 0u))
+  {
+    error_ = "OpenGL range move is outside the capacity or overlaps itself";
+    return false;
+  }
+  const std::size_t sizes[3] = {
+    sizeof(SplatRecord), 3u * sizeof(float), std::size_t(sh_coefficients_) * 3u * sizeof(float)};
+  const GLuint buffers[3] = {splats_, sh_dc_, sh_rest_};
+  for (int i = 0; i < 3 && count > 0u; ++i) {
+    if (sizes[i] == 0u) {
+      continue;
+    }
+    // One buffer bound to both targets: allowed for ranges that do not overlap.
+    glBindBuffer(GL_COPY_READ_BUFFER, buffers[i]);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, buffers[i]);
+    glCopyBufferSubData(
+      GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
+      static_cast<GLintptr>(source * sizes[i]), static_cast<GLintptr>(destination * sizes[i]),
+      static_cast<GLsizeiptr>(count * sizes[i]));
+  }
+  glBindBuffer(GL_COPY_READ_BUFFER, 0);
+  glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+  if (glGetError() != GL_NO_ERROR) {
+    error_ = "moving OpenGL scene data failed";
+    return false;
+  }
+  dropOrders();
+  error_.clear();
+  return true;
+}
+
+bool OpenGlViewPreparationCore::setCount(std::uint32_t count)
+{
+  if (count == 0u || count > capacity_ || !scene_) {
+    error_ = "OpenGL preparation count is zero, past the capacity, or has no scene";
+    return false;
+  }
+  count_ = count;
+  tile_count_ = (count_ + kElementsPerTile - 1u) / kElementsPerTile;
+  dropOrders();
+  return true;
+}
+
+bool OpenGlViewPreparationCore::resize(std::uint32_t capacity)
+{
+  if (capacity_ == 0u || capacity < count_ || capacity == 0u) {
+    error_ = "OpenGL preparation resized below its count, or before configuration";
+    return false;
+  }
+  const std::uint32_t old_capacity = capacity_;
+  capacity_ = capacity;
+  if (scene_ && !allocateScene(sh_coefficients_, true)) {
+    capacity_ = old_capacity;
+    return false;
+  }
+  if (!allocateScratch()) {
+    return false;
+  }
   error_.clear();
   return true;
 }
@@ -506,8 +689,8 @@ bool OpenGlViewPreparationCore::checkScene(const ViewParameters & parameters)
     error_ = "OpenGL view preparation is not fully configured";
     return false;
   }
-  if (parameters.sh_coefficients > 15u) {
-    error_ = "OpenGL preparation supports spherical harmonics through degree 3";
+  if (parameters.sh_coefficients != sh_coefficients_) {
+    error_ = "OpenGL view parameters disagree with the uploaded harmonic degree";
     return false;
   }
   return true;

@@ -100,7 +100,7 @@ public:
   }
 
   bool configure(
-    std::size_t count, std::uint32_t index_count,
+    std::size_t capacity, std::uint32_t index_count,
     const Ogre::HardwareVertexBufferSharedPtr & instance_buffer,
     const Ogre::Renderable * renderable) override
   {
@@ -109,14 +109,14 @@ public:
       error_ = core_ ? core_->error() : error_;
       return false;
     }
-    if (count == 0 || count > std::numeric_limits<std::uint32_t>::max() ||
+    if (capacity == 0 || capacity > std::numeric_limits<std::uint32_t>::max() ||
       !instance_buffer || !renderable)
     {
-      error_ = "OpenGL preparation needs a non-zero uint32 splat count, an instance "
+      error_ = "OpenGL preparation needs a non-zero uint32 splat capacity, an instance "
         "buffer and a renderable";
       return false;
     }
-    if (!core_->configure(static_cast<std::uint32_t>(count), index_count, surfels_)) {
+    if (!core_->configure(static_cast<std::uint32_t>(capacity), index_count, surfels_)) {
       error_ = core_->error();
       return false;
     }
@@ -155,6 +155,43 @@ public:
       error_ = core_ ? core_->error() : "OpenGL preparation core is unavailable";
       return false;
     }
+    error_.clear();
+    return true;
+  }
+
+  bool uploadRange(
+    std::size_t first, const SplatRecord * records, std::size_t count,
+    const float * sh_dc, const float * sh_rest, std::uint32_t sh_coefficients) override
+  {
+    return check(core_ && core_->uploadRange(
+             static_cast<std::uint32_t>(first), records, static_cast<std::uint32_t>(count),
+             sh_dc, sh_rest, sh_coefficients));
+  }
+
+  bool moveRange(std::size_t source, std::size_t destination, std::size_t count) override
+  {
+    return check(core_ && core_->moveRange(
+             static_cast<std::uint32_t>(source), static_cast<std::uint32_t>(destination),
+             static_cast<std::uint32_t>(count)));
+  }
+
+  bool setCount(std::size_t count) override
+  {
+    return check(core_ && core_->setCount(static_cast<std::uint32_t>(count)));
+  }
+
+  bool resize(
+    std::size_t capacity, const Ogre::HardwareVertexBufferSharedPtr & instance_buffer) override
+  {
+    if (!core_ || !instance_buffer || capacity > std::numeric_limits<std::uint32_t>::max() ||
+      !core_->resize(static_cast<std::uint32_t>(capacity)))
+    {
+      error_ = core_ ? core_->error() : "OpenGL preparation core is unavailable";
+      return false;
+    }
+    instance_buffer_ = instance_buffer;
+    instance_gl_ =
+      static_cast<Ogre::GLHardwareVertexBuffer *>(instance_buffer_.get())->getGLBufferId();
     error_.clear();
     return true;
   }
@@ -232,6 +269,16 @@ public:
   }
 
 private:
+  bool check(bool succeeded)
+  {
+    if (succeeded) {
+      error_.clear();
+    } else {
+      error_ = core_ ? core_->error() : "OpenGL preparation core is unavailable";
+    }
+    return succeeded;
+  }
+
   Ogre::GLRenderSystem * render_system_ = nullptr;
   std::unique_ptr<OpenGlViewPreparationCore> core_;
   const Ogre::Renderable * renderable_ = nullptr;
