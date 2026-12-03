@@ -31,10 +31,20 @@ enum class PrimitiveType : std::uint8_t
 
 // Thrown for input that cannot be encoded and payloads that cannot be decoded.
 // Decoding never trusts the payload: anything malformed throws this.
-class CodecError : public std::runtime_error
+//
+// Its type information has default visibility and lives in the library (the
+// destructor is its key function), so that code built with hidden visibility,
+// such as a Python extension, still catches it as a CodecError.
+#if defined(__GNUC__) || defined(__clang__)
+#define GAUSSIAN_SPLATTING_CODEC_VISIBLE __attribute__((visibility("default")))
+#else
+#define GAUSSIAN_SPLATTING_CODEC_VISIBLE
+#endif
+class GAUSSIAN_SPLATTING_CODEC_VISIBLE CodecError : public std::runtime_error
 {
 public:
   using std::runtime_error::runtime_error;
+  ~CodecError() override;
 };
 
 // The array sizes GaussianSplats gives a primitive.

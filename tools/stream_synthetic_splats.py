@@ -19,8 +19,14 @@ can measure the transport from header.stamp.
     # a count that changes every message, as an optimised map's does
     stream_synthetic_splats.py --views 32 --height 252 --width 252 --vary-count 0.02
 
+    # received compressed, as across a link; the streamer encodes only while
+    # something subscribes to <topic>/compressed
+    stream_synthetic_splats.py --probe --transport compressed
+
 Building a message is timed separately from publishing it, since a real
-model's node pays both after inference.
+model's node pays both after inference. Publishing goes through
+gaussian_splatting_transport, so its time includes encoding whenever the
+compressed topic has a subscriber.
 """
 
 import argparse
@@ -35,6 +41,8 @@ from rclpy.qos import (
     DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy)
 
 from gaussian_splatting_msgs.msg import GaussianSplats
+import gaussian_splatting_transport as gst
+from rclpy.parameter import Parameter
 
 SH_C0 = 0.28209479177387814
 
@@ -129,7 +137,10 @@ class Streamer(Node):
         self.args = args
         self.scene = Scene(args.views, args.height, args.width, args.sh_degree)
         self.rng = np.random.default_rng(0)
-        self.publisher = self.create_publisher(GaussianSplats, args.topic, qos_profile(args))
+        self.publisher = gst.Publisher(self, GaussianSplats, args.topic, qos_profile(args))
+        if args.format:
+            prefix = gst.parameter_prefix(self, self.publisher.topic_name)
+            self.set_parameters([Parameter(f"{prefix}.compressed.format", value=args.format)])
         self.get_logger().info(
             f"{self.scene.count} splats per message, {self.scene.message_bytes() / 1e6:.1f} MB, "
             f"at {args.rate} Hz on {args.topic}")
@@ -176,7 +187,9 @@ class Probe(Node):
         super().__init__("synthetic_splat_probe")
         self.latencies = []
         self.sizes = []
-        self.create_subscription(GaussianSplats, args.topic, self.on_message, qos_profile(args))
+        self.subscriber = gst.Subscriber(
+            self, GaussianSplats, args.topic, self.on_message, qos_profile(args),
+            transport=args.transport)
         self.create_timer(1.0, self.report)
 
     def on_message(self, msg):
@@ -213,6 +226,10 @@ def main():
                              "so that every message has a different count; 0: constant")
     parser.add_argument("--probe", action="store_true",
                         help="subscribe and report timing instead of publishing")
+    parser.add_argument("--transport", default="raw", choices=("raw", "compressed"),
+                        help="the transport the probe subscribes through")
+    parser.add_argument("--format", choices=(gst.INT_STEP_ZSTD, gst.FLOAT32_SHUFFLE_ZSTD),
+                        help="the compressed transport's format; int-step-zstd by default")
     args = parser.parse_args()
 
     rclpy.init()

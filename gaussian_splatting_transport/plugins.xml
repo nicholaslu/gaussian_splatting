@@ -1,0 +1,43 @@
+<library path="gaussian_splatting_transport_plugins">
+  <class name="gaussian_splatting_transport/raw_pub"
+    type="gaussian_splatting_transport::SplatsRawPublisher"
+    base_class_type="gaussian_splatting_transport::SplatsPublisherPlugin">
+    <description>Publishes GaussianSplats as it is on the base topic.</description>
+  </class>
+  <class name="gaussian_splatting_transport/raw_sub"
+    type="gaussian_splatting_transport::SplatsRawSubscriber"
+    base_class_type="gaussian_splatting_transport::SplatsSubscriberPlugin">
+    <description>Subscribes to GaussianSplats on the base topic.</description>
+  </class>
+  <class name="gaussian_splatting_transport/compressed_pub"
+    type="gaussian_splatting_transport::SplatsCompressedPublisher"
+    base_class_type="gaussian_splatting_transport::SplatsPublisherPlugin">
+    <description>Publishes CompressedGaussianSplats on base_topic/compressed, int-step-zstd (lossy) or float32-shuffle-zstd (lossless).</description>
+  </class>
+  <class name="gaussian_splatting_transport/compressed_sub"
+    type="gaussian_splatting_transport::SplatsCompressedSubscriber"
+    base_class_type="gaussian_splatting_transport::SplatsSubscriberPlugin">
+    <description>Subscribes to CompressedGaussianSplats on base_topic/compressed and decodes either format.</description>
+  </class>
+
+  <class name="gaussian_splatting_transport/raw_pub"
+    type="gaussian_splatting_transport::ChunksRawPublisher"
+    base_class_type="gaussian_splatting_transport::ChunksPublisherPlugin">
+    <description>Publishes GaussianSplatsChunks as it is on the base topic.</description>
+  </class>
+  <class name="gaussian_splatting_transport/raw_sub"
+    type="gaussian_splatting_transport::ChunksRawSubscriber"
+    base_class_type="gaussian_splatting_transport::ChunksSubscriberPlugin">
+    <description>Subscribes to GaussianSplatsChunks on the base topic.</description>
+  </class>
+  <class name="gaussian_splatting_transport/compressed_pub"
+    type="gaussian_splatting_transport::ChunksCompressedPublisher"
+    base_class_type="gaussian_splatting_transport::ChunksPublisherPlugin">
+    <description>Publishes CompressedGaussianSplatsChunks on base_topic/compressed, each chunk int-step-zstd (lossy) or float32-shuffle-zstd (lossless).</description>
+  </class>
+  <class name="gaussian_splatting_transport/compressed_sub"
+    type="gaussian_splatting_transport::ChunksCompressedSubscriber"
+    base_class_type="gaussian_splatting_transport::ChunksSubscriberPlugin">
+    <description>Subscribes to CompressedGaussianSplatsChunks on base_topic/compressed and decodes either format.</description>
+  </class>
+</library>

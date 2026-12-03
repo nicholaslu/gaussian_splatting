@@ -1,8 +1,8 @@
 # Streaming a splat map across a network
 
-Status: in progress. The shared renderer, the messages and the codec are
-implemented (steps 2 and 3 of the [order of work](#order-of-work)). The
-transport, the chunked publisher and the chunk display are not.
+Status: in progress. The shared renderer, the messages, the codec and the
+transport are implemented (steps 2 to 4 of the [order of work](#order-of-work)).
+The chunked publisher and the chunk display are not.
 
 A robot that keeps improving a Gaussian splat map from its camera, such as
 `tools/online_splat_map.py`, has to get that map to a viewer. This note covers
@@ -383,22 +383,92 @@ copyright notices.
       zstd level. Changing them takes effect on the next message.
     - The subscriber side decodes whichever format a message carries.
     - A later codec is a new format value in the same plugin.
-- **Python bindings.** `online_splat_map.py` and the feed-forward tools are
-  Python.
+- **Python.** `online_splat_map.py` and the feed-forward tools are Python.
   - `point_cloud_transport_py` binds the C++ publisher. Python serialises
     the message, and the binding deserialises it and publishes it through
-    the plugins. That costs one extra copy of each message.
-  - For chunks of a few tens of megabytes this should not matter; it is to
-    be measured.
-  - If it does matter, a Python publisher can publish
-    `CompressedGaussianSplatsChunks` on `<topic>/compressed` itself, with a
-    Python encoder. A transport subscriber cannot tell the difference, but
-    the publisher then has to handle the raw topic and the
-    no-subscriber case itself.
+    the plugins, from a hidden C++ node with an executor thread of its own.
+  - This package does it the other way: see
+    [The transport as built](#the-transport-as-built).
 - **Humble.** Shannon's Humble has no `point_cloud_transport`, and its RViz
   has no transport display. The package depends only on rclcpp, pluginlib,
-  the messages and zstd (`zstd_vendor`), so it should build on both
-  distributions. To be checked with `tools/check_linux_build.sh`.
+  message_filters, the messages and the codec, and builds on both
+  distributions.
+
+### The transport as built
+
+- **Libraries.**
+  - The framework and both plugins are compiled into
+    `libgaussian_splatting_transport`. The plugin library holds only the
+    pluginlib exports, so a program that links the framework can use `raw`
+    and `compressed` without pluginlib finding anything.
+  - A static registry, seeded with both subscribers for both types, is
+    asked before pluginlib. It is what a static build (the iPad) would use.
+  - Plugins are named `gaussian_splatting_transport/raw_pub`,
+    `.../compressed_sub` and so on, the same names for both message types:
+    pluginlib tells them apart by base class.
+  - Tools: the component `republish` (from one transport to all of them, for
+    either type) and `list_transports`.
+- **Remapping.** The publisher and the subscriber resolve the base topic,
+  remappings included, before a plugin adds its suffix. `-r splats:=/robot/map`
+  therefore also moves `splats/compressed` to `/robot/map/compressed`.
+  `point_cloud_transport` hands plugins the unresolved name, so a remapping of
+  the base topic does not reach its sub-topics.
+- **Parameters** belong to the resolved topic: its name relative to the node's
+  namespace, with dots for slashes.
+  - `<topic>.enable_pub_plugins` lists the plugins to load, as
+    `gaussian_splatting_transport/compressed` or just `compressed`; all of
+    them by default.
+  - The `compressed` publisher's parameters are under
+    `<topic>.compressed.`, and are read on every message:
+
+    | Parameter | Default | |
+    | --- | --- | --- |
+    | `format` | `int-step-zstd` | or `float32-shuffle-zstd` |
+    | `int_step.position_bits` | 12 | 0 to 30 |
+    | `int_step.rotation_bits` | 6 | 1 to 9 |
+    | `int_step.dc_step` | 1/64 | |
+    | `int_step.sh_step` | 1/32 | |
+    | `int_step.zstd_level` | 3 | |
+    | `float32_shuffle.zstd_level` | 1 | |
+
+  - A value the codec would refuse is refused when it is set: the check runs
+    the codec's own validation on an empty message. Without it, a bad
+    setting would only show as an error on every message after it.
+- **Errors** are exceptions (`TransportLoadException`, `CompressionError`,
+  the codec's `CodecError`). A plugin that fails to encode or decode logs the
+  error and drops that message.
+- **Python is rclpy, not a binding of the C++ publisher.**
+  `gaussian_splatting_transport.Publisher` and `Subscriber` create the same
+  topics and declare the same parameters as the C++ classes, with rclpy
+  publishers and subscriptions in the caller's node. Only the codec is C++,
+  through a pybind11 module working on `array.array`: one copy each way, with
+  the GIL released while it encodes or decodes. rclpy assigns an
+  `array.array` of the right type in one copy, where a list or a NumPy array
+  is copied element by element.
+  - The tests send Python to Python, and Python to C++ and back through
+    `republish`, both formats.
+  - `tools/stream_synthetic_splats.py` publishes through it (`--format`), and
+    its probe subscribes through it (`--transport`). On the Mac,
+    `publish()` takes about 10 ms for 32,768 to 73,728 Gaussians at SH 3 with
+    a `compressed` subscriber, encoding included, and 0.1 ms with none.
+- **The existing display subscribes through the transport.**
+  - It derives from `TransportMessageFilterDisplay<GaussianSplats>`, adapted
+    from `rviz_common::MessageFilterDisplay`. Unlike Jazzy's
+    `PointCloud2TransportDisplay`, it keeps the tf filter, as
+    `MessageFilterDisplay` has one.
+  - A topic `<t>/compressed` is base `<t>` with transport `compressed`.
+  - `plugins_description.xml` lists both message types, so "add by topic"
+    offers the display for either topic.
+  - The iPad build has no zstd yet, so there the display still derives from
+    `MessageFilterDisplay` and subscribes to the plain topic only. Adding zstd,
+    the codec and the transport to its build scripts would remove the
+    difference.
+- **Checked** on Jazzy (macOS): the tests, and RViz drawing the synthetic
+  stream through either topic. On Humble (Shannon), through
+  `tools/check_linux_build.sh`, which now builds the package with both Ogres
+  and runs its C++ and Python tests on the loopback interface. Humble names
+  the parameter-callback type differently from Jazzy, so the code spells the
+  signature out.
 
 ## Display
 
@@ -593,6 +663,7 @@ Checked in rviz 14.1.19 (Jazzy):
    - Add the `raw` and `compressed` plugins and the Python bindings.
    - Make the existing display subscribe through it. Check it on Jazzy and
      Humble.
+   - Done: see [The transport as built](#the-transport-as-built).
 5. **Publish chunks.** Give `online_splat_map.py` a chunked publisher with
    dirty tracking and a budget, publishing through the transport.
 6. **Build the chunk display.**

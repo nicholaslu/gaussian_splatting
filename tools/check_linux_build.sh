@@ -15,8 +15,10 @@
 # can take an instance count from the GPU, and against the stock one in the
 # ROS distribution, which is what anyone without the patch has. Each build
 # starts from an empty build and install directory, so nothing cached from an
-# earlier build can hide an error. The codec is built with them, and its tests,
-# which need no GPU, run on the stock build.
+# earlier build can hide an error. The codec and the transport are built with
+# them, and their tests, which need no GPU, run on the stock build; the
+# transport's on the loopback interface only, so they neither reach nor see
+# other ROS nodes on the machine.
 #
 # --verify also runs the OpenGL verifier on the patched build, headless
 # through EGL. It needs the machine's GPU, but no display. It is given a time
@@ -64,7 +66,8 @@ mkdir -p "$workspace/src"
 touch "$workspace/COLCON_IGNORE"
 tar -x -C "$workspace/src"'
 git -C "$repository" archive --format=tar "$revision" \
-    gaussian_splatting_msgs gaussian_splatting_codec gaussian_splatting_rviz_plugins |
+    gaussian_splatting_msgs gaussian_splatting_codec gaussian_splatting_transport \
+    gaussian_splatting_rviz_plugins |
   ssh "$host" "bash -c $(printf '%q' "$ship") _ $(printf '%q' "$workspace")"
 
 ssh "$host" bash -s -- \
@@ -136,6 +139,28 @@ if [ -x "$codec/test_codec" ] && [ -x "$codec/splat_codec_tool" ]; then
   fi
 else
   echo "Codec tests: not built"
+  failed=1
+fi
+
+transport=$workspace/build-stock/gaussian_splatting_transport
+if [ -x "$transport/test_compression" ] && [ -x "$transport/test_transport" ]; then
+  if (
+    set +u
+    source "$ros_setup"
+    source "$workspace/install-stock/setup.bash"
+    export ROS_LOCALHOST_ONLY=1
+    "$transport/test_compression" && "$transport/test_transport" &&
+      python3 -m pytest -q -p no:cacheprovider \
+        "$workspace/src/gaussian_splatting_transport/test/test_python.py"
+  ) > "$workspace/transport.log" 2>&1; then
+    echo "Transport tests: passed"
+  else
+    echo "Transport tests: FAILED; log in $workspace/transport.log"
+    grep -E "FAILED|Failure|Error|error" "$workspace/transport.log" | head -20
+    failed=1
+  fi
+else
+  echo "Transport tests: not built"
   failed=1
 fi
 

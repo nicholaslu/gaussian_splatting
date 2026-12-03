@@ -15,6 +15,7 @@
   <depend>pluginlib</depend>
   <depend>ament_index_cpp</depend>
   <depend>gaussian_splatting_msgs</depend>
+  <depend>gaussian_splatting_transport</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

@@ -411,6 +411,8 @@ std::vector<std::uint8_t> colourEscapes(
 
 }  // namespace
 
+CodecError::~CodecError() = default;
+
 std::size_t scaleComponents(PrimitiveType type)
 {
   return type == PrimitiveType::Surfel2d ? 2 : 3;

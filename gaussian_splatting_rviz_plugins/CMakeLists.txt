@@ -14,6 +14,14 @@ find_package(rviz_ogre_vendor REQUIRED)
 find_package(pluginlib QUIET)
 find_package(ament_index_cpp REQUIRED)
 find_package(gaussian_splatting_msgs REQUIRED)
+# The display subscribes through the transport everywhere but iPadOS, whose
+# build does not have the transport (or zstd) yet and subscribes directly.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(GSPLAT_TRANSPORT OFF)
+else()
+  find_package(gaussian_splatting_transport REQUIRED)
+  set(GSPLAT_TRANSPORT ON)
+endif()
 
 # iOS links everything into the signed application; elsewhere this stays a
 # plug-in that RViz loads.
@@ -195,6 +203,13 @@ if(pluginlib_FOUND)
   ament_target_dependencies(${PROJECT_NAME} pluginlib)
 endif()
 
+if(GSPLAT_TRANSPORT)
+  target_link_libraries(${PROJECT_NAME}
+    gaussian_splatting_transport::gaussian_splatting_transport)
+  # Public: the display's header picks its base class by it.
+  target_compile_definitions(${PROJECT_NAME} PUBLIC GSPLAT_HAS_TRANSPORT=1)
+endif()
+
 # A static build has no class loader to declare anything to, and pluginlib is
 # not built for it either.
 if(NOT gaussian_splatting_library_type STREQUAL "STATIC")
@@ -239,6 +254,9 @@ ament_export_dependencies(
   ament_index_cpp
   gaussian_splatting_msgs
 )
+if(GSPLAT_TRANSPORT)
+  ament_export_dependencies(gaussian_splatting_transport)
+endif()
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

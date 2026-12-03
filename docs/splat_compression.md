@@ -696,8 +696,6 @@ numpy. Whole maps were slower per Gaussian than chunks: the online map took
 - **A step per SH degree.** Degree 1 may deserve a finer step than degrees 2
   and 3, as spz gives it more bits. The header would then carry three steps,
   which makes it a new format string.
-- **Expose the steps as plugin parameters.** They would be the publisher's
-  quality setting, beside `format`.
 - **Bound the colours in the optimiser.** Unbounded colours now cost only
   escapes, 0.9 bytes per Gaussian on the online map, so this matters less
   than it did for fixed ranges. The SH schedule from the optimiser ablation

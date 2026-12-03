@@ -17,6 +17,7 @@ much slower for large scenes.
 | --- | --- |
 | `gaussian_splatting_msgs` | [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg), and the messages for streaming a map in chunks and compressed (design: [`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md)) |
 | `gaussian_splatting_codec` | The two compressed payload formats, as a C++ library without ROS dependencies ([`docs/splat_compression.md`](docs/splat_compression.md)) |
+| `gaussian_splatting_transport` | Publishers and subscribers for splat messages in the manner of `point_cloud_transport`, with a `compressed` plugin, for C++ and Python ([`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md#the-transport-as-built)) |
 | `gaussian_splatting_rviz_plugins` | The `GaussianSplatting` RViz display |
 | `gaussian_splatting` | Metapackage depending on the others |
 

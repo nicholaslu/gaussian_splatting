@@ -42,7 +42,7 @@ GaussianSplattingDisplay::~GaussianSplattingDisplay()
 
 void GaussianSplattingDisplay::onInitialize()
 {
-  rviz_common::MessageFilterDisplay<GaussianSplats>::onInitialize();
+  SplatMessageDisplay<GaussianSplats>::onInitialize();
   renderer_->initialize(context_, scene_manager_);
   renderer_->setDrawnCallback([this] {messageDrawn();});
 
@@ -60,7 +60,7 @@ void GaussianSplattingDisplay::onInitialize()
 
 void GaussianSplattingDisplay::reset()
 {
-  rviz_common::MessageFilterDisplay<GaussianSplats>::reset();
+  SplatMessageDisplay<GaussianSplats>::reset();
   clear();
 }
 
@@ -72,7 +72,7 @@ void GaussianSplattingDisplay::clear()
 
 void GaussianSplattingDisplay::update(float wall_dt, float ros_dt)
 {
-  rviz_common::MessageFilterDisplay<GaussianSplats>::update(wall_dt, ros_dt);
+  SplatMessageDisplay<GaussianSplats>::update(wall_dt, ros_dt);
   updateMessageTimingStatus();
   if (renderer_->takeResendRequest()) {
     message_undrawn_ = false;

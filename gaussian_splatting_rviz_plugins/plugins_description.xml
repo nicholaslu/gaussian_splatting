@@ -6,5 +6,7 @@
     <description>
       Displays Gaussian splatting.
     </description>
+    <message_type>gaussian_splatting_msgs/msg/GaussianSplats</message_type>
+    <message_type>gaussian_splatting_msgs/msg/CompressedGaussianSplats</message_type>
   </class>
 </library>
