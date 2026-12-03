@@ -45,6 +45,29 @@ comes; once the last frame is in, every received frame is drawn alike. With
 training: the reference the online map should approach. Densification is gsplat's 3DGS strategy, which stops growing at
 --max-gaussians so that the iteration rate holds up.
 
+The original 3DGS schedules its optimiser by step: the position rate decays,
+opacities are reset, densification stops, SH degrees are added. The first
+three are switches here, on the map's one step count:
+
+- --means-lr-decay N: the position rate falls 100x over N steps
+  (simple_trainer: 30000), but not below --means-lr-floor of where it
+  started. A map that keeps growing has to go on fitting new places however
+  long it runs, which a rate that keeps falling stops it doing. A decay of 1
+  step is a constant rate of floor times the initial one.
+- --reset-until N: every --reset-every steps until step N, every opacity is
+  reset (simple_trainer resets every 3000 steps until 15000). gsplat's own
+  reset is switched off, whatever its version: in 1.5.3 its test
+  `step % reset_every == 0 & step > 0` is always false, and a release with
+  the fix would otherwise reset behind this switch's back.
+- --refine-stop N: densifying and pruning stop at step N (simple_trainer:
+  15000). By default neither stops, and --max-gaussians bounds the count.
+
+SH degrees are all drawn from the start, since the feed-forward
+initialisation has them already; adding them over time scored 0.17 dB worse
+offline. Scheduling the position rate by each Gaussian's age instead of the
+map's step did no better either (Garden, frames over the whole 600 s: 25.94
+dB against 25.92).
+
 Every --test-every'th frame is held out. Every --eval-every seconds the map is
 scored on the held-out frames, both those inside the stretch of the trajectory
 received so far ("seen") and all of them; the clock pauses while it is scored.
@@ -82,8 +105,13 @@ import torch
 import torch.nn.functional as F
 from gsplat import rasterization
 from gsplat.optimizers import SelectiveAdam
+import gsplat.strategy.default
 from gsplat.strategy import DefaultStrategy
 from gsplat.strategy.ops import _update_param_with_optimizer, remove
+
+# gsplat's own opacity reset, in DefaultStrategy.step_post_backward, is off;
+# CappedStrategy resets instead (see --reset-until).
+gsplat.strategy.default.reset_opa = lambda **kwargs: None
 
 PRESETS = {
     # name: (experiment, checkpoint, overrides)
@@ -160,7 +188,9 @@ def read_points3d(path):
     return points
 
 
-TAGS = ("chunk", "source")  # per-Gaussian labels kept with the parameters, not trained
+# Per-Gaussian labels kept with the parameters, not trained: the ReSplat call
+# and the source frame.
+TAGS = ("chunk", "source")
 
 
 def quat_multiply(a, b):
@@ -204,14 +234,35 @@ def ssim(a, b):
 
 @dataclasses.dataclass
 class CappedStrategy(DefaultStrategy):
-    """gsplat's 3DGS densification, which stops growing at max_gaussians."""
+    """gsplat's 3DGS densification, which stops growing at max_gaussians.
+
+    Every reset_every steps before reset_until, every opacity is reset as the
+    original 3DGS resets them; gsplat's own reset is off (see the imports).
+    """
 
     max_gaussians: int = 0
+    reset_until: int = 0
 
     def _grow_gs(self, params, optimizers, state, step):
         if self.max_gaussians and len(params["means"]) >= self.max_gaussians:
             return 0, 0
         return super()._grow_gs(params, optimizers, state, step)
+
+    def step_post_backward(self, params, optimizers, state, step, info, packed=False):
+        super().step_post_backward(params, optimizers, state, step, info, packed=packed)
+        if 0 < step < self.reset_until and step % self.reset_every == 0:
+            self.reset_opacities(params, optimizers)
+
+    @torch.no_grad()
+    def reset_opacities(self, params, optimizers):
+        """gsplat's reset_opa: opacities down to twice the pruning threshold,
+        and their optimiser moments cleared."""
+        p = params["opacities"]
+        cap = torch.logit(torch.tensor(self.prune_opa * 2.0, device=p.device))
+        p.data.clamp_(max=cap)
+        for key, v in optimizers["opacities"].state[p].items():
+            if key != "step":
+                v.zero_()
 
 
 class Clock:
@@ -328,6 +379,12 @@ def resplat_worker(spec, requests, results):
 class OnlineMap:
 
     def __init__(self, args):
+        # Scripts building their own Namespace may predate these switches.
+        for name, default in (("rasterize_mode", "antialiased"), ("means_lr_decay", 0),
+                              ("means_lr_floor", 0.01), ("reset_until", 0),
+                              ("refine_stop", 0)):
+            if not hasattr(args, name):
+                setattr(args, name, default)
         self.args = args
         self.device = "cuda:0"
         root = Path(args.resplat_root).resolve()
@@ -443,9 +500,11 @@ class OnlineMap:
         self.params = None
         self.optimizers = None
         self.strategy = CappedStrategy(
-            refine_start_iter=args.refine_start, refine_stop_iter=10 ** 9,
+            refine_start_iter=args.refine_start,
+            refine_stop_iter=args.refine_stop or 10 ** 9,
             reset_every=args.reset_every, refine_every=100,
-            prune_scale3d=args.prune_scale3d, max_gaussians=args.max_gaussians)
+            prune_scale3d=args.prune_scale3d, max_gaussians=args.max_gaussians,
+            reset_until=args.reset_until)
         self.strategy_state = self.strategy.initialize_state(scene_scale=self.scene_scale)
         self.received = []
         self.streaming = True  # frames still to come
@@ -856,7 +915,7 @@ class OnlineMap:
             torch.sigmoid(g(p["opacities"])), colors, viewmat[None],
             (self.Ks[frame] if K is None else K)[None],
             width or self.width, height or self.height, sh_degree=3,
-            rasterize_mode="antialiased", eps2d=self.args.eps2d,
+            rasterize_mode=self.args.rasterize_mode, eps2d=self.args.eps2d,
             packed=self.args.packed if packed is None else packed)
         return image[0], alpha[0, ..., 0], info
 
@@ -893,6 +952,10 @@ class OnlineMap:
                     visible[info["gaussian_ids"]] = True
                 else:
                     visible = (info["radii"] > 0).all(-1).any(0)
+            if a.means_lr_decay:
+                f = max(a.means_lr_floor, 0.01 ** (self.step / a.means_lr_decay))
+                for group in self.optimizers["means"].param_groups:
+                    group["lr"] = self.learning_rates()["means"] * f
             for opt in self.optimizers.values():
                 if a.selective_adam:
                     opt.step(visible)
@@ -1114,12 +1177,13 @@ class Publisher:
         with self.online.lock, torch.no_grad():
             p = self.online.params
             d = self.args.publish_sh_degree
+            shN = p["shN"].detach()
             snapshot = {
                 "means": p["means"].detach().cpu(), "scales": p["scales"].detach().exp().cpu(),
                 "quats": p["quats"].detach().cpu(),
                 "opacities": torch.sigmoid(p["opacities"].detach()).cpu(),
                 "sh_dc": p["sh0"].detach()[:, 0].cpu(),
-                "sh_rest": p["shN"].detach()[:, :(d + 1) ** 2 - 1].cpu(),
+                "sh_rest": shN[:, :(d + 1) ** 2 - 1].cpu(),
             }
         self.thread = threading.Thread(target=self.publish, args=(snapshot,), daemon=True)
         self.thread.start()
@@ -1129,7 +1193,9 @@ class Publisher:
         msg = self.msg_type()
         msg.header.frame_id = self.args.frame_id
         msg.type = self.msg_type.TYPE_3DGS
-        msg.rasterize_mode = self.msg_type.RASTERIZE_MODE_ANTIALIASED
+        msg.rasterize_mode = (self.msg_type.RASTERIZE_MODE_ANTIALIASED
+                              if self.args.rasterize_mode == "antialiased"
+                              else self.msg_type.RASTERIZE_MODE_CLASSIC)
         msg.eps2d = self.args.eps2d
         msg.sh_degree = self.args.publish_sh_degree
         q = F.normalize(s["quats"], dim=-1)
@@ -1217,6 +1283,9 @@ def main():
                         help="share of steps drawn from the --recent newest frames, while "
                              "frames are still arriving")
     parser.add_argument("--eps2d", type=float, default=0.1)
+    parser.add_argument("--rasterize-mode", choices=["antialiased", "classic"],
+                        default="antialiased",
+                        help="gsplat's rasteriser; the original 3DGS is classic with --eps2d 0.3")
     parser.add_argument("--packed", action="store_true",
                         help="gsplat's packed rasterisation: only visible Gaussians' gradients")
     parser.add_argument("--selective-adam", action="store_true",
@@ -1227,6 +1296,15 @@ def main():
     parser.add_argument("--reset-every", type=int, default=3000,
                         help="also when oversized Gaussians start being pruned")
     parser.add_argument("--prune-scale3d", type=float, default=0.1)
+    parser.add_argument("--means-lr-decay", type=int, default=0,
+                        help="steps over which the position rate falls 100x; 0: constant")
+    parser.add_argument("--means-lr-floor", type=float, default=0.01,
+                        help="the lowest position rate, a fraction of the initial one")
+    parser.add_argument("--refine-stop", type=int, default=0,
+                        help="stop densifying and pruning at this step; 0: never")
+    parser.add_argument("--reset-until", type=int, default=0,
+                        help="reset every opacity every --reset-every steps until this step; "
+                             "0: never")
     parser.add_argument("--preset", default="base32", choices=sorted(PRESETS))
     parser.add_argument("--ff-views", type=int, default=8)
     parser.add_argument("--ff-every", type=int, default=4, help="new frames per ReSplat call")
