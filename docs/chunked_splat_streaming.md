@@ -1,8 +1,8 @@
 # Streaming a splat map across a network
 
-Status: in progress. The shared renderer, the messages, the codec and the
-transport are implemented (steps 2 to 4 of the [order of work](#order-of-work)).
-The chunked publisher and the chunk display are not.
+Status: in progress. The shared renderer, the messages, the codec, the
+transport and the chunked publisher are implemented (steps 2 to 5 of the
+[order of work](#order-of-work)). The chunk display is not.
 
 A robot that keeps improving a Gaussian splat map from its camera, such as
 `tools/online_splat_map.py`, has to get that map to a viewer. This note covers
@@ -305,25 +305,97 @@ Deliberately left out of the first version:
 ## Publisher
 
 The message fixes what a subscriber can rely on. How well it works over a
-link is up to the publisher. For the online map:
+link is up to the publisher. For the online map, in `tools/splat_chunks.py`
+(`ChunkPlanner` and `ChunkedSplatPublisher`), used by
+`tools/online_splat_map.py --publish-chunks`:
 
-- **Assign chunks.** Each Gaussian belongs to the chunk of the world-aligned
-  block that contains its mean. Densification and optimisation move
-  Gaussians between chunks; both chunks then go out in the same revision.
-- **Mark chunks dirty.** A chunk is dirty when its membership changed, or when
-  a parameter moved by more than a threshold since it was last sent.
-- **Bundle chunks.** Chunks go into a message until it reaches a byte budget
-  of a few megabytes, and a revision takes as many messages as it needs.
-- **Spend a bandwidth budget.** Each revision sends dirty chunks within a
-  budget of bytes per second, nearest to the robot or the viewer first. The
-  rest wait for the next revision.
-- **Refresh in the background.** Periodic snapshots use what is left of the
-  budget.
+- **Chunks are the leaves of an octree.** A chunk is a world-aligned cube,
+  from `--chunk-size` (a sixteenth of the scene scale by default) up to 2^6
+  times that. A leaf holding more than `--chunk-capacity` Gaussians (65,536)
+  is split into its eight children, and eight leaves holding together less
+  than a quarter of it are merged into their parent.
+  - A fixed grid does not fit a real map. The Garden map of the online map
+    (2.04 M Gaussians) reaches 85 units from the centre at a scene scale of
+    4.94, with half its Gaussians within 9.8. Cubes of a quarter of the scene
+    scale gave 9,705 chunks, the median holding 12 Gaussians and the largest
+    27,895; cubes of 5 units still gave 610, the largest holding 210,769.
+    The octree gave 173 leaves, the largest holding 62,711.
+  - A Gaussian stays in the chunk it was last sent in until it strays out of
+    its cube by more than 10% of the cube's side, so that the ones on a
+    boundary do not change chunk at every step.
+- **Gaussians are told apart by an id.** The online map keeps an int64 id
+  per Gaussian as one of its parameters' tags, which densification copies
+  to the Gaussians it splits or clones; the publisher gives those a fresh
+  one. Matching ids against what was last sent shows each chunk's new, gone,
+  moved and changed Gaussians.
+- **A chunk is dirty** when its membership changed, or when any Gaussian
+  changed by more than a tolerance since it was sent: its position by 0.1 of
+  its own largest standard deviation, a scale by 5%, its orientation by 2°,
+  its opacity by 0.02, or a coefficient by 0.07 (2% of full brightness in
+  the DC term). An optimising map is dirty almost everywhere: without a
+  budget, three quarters of the chunks went out in every revision.
+- **A move happens only in a revision that sends both chunks.** Until then
+  the Gaussian stays in the chunk it was sent in, and goes out with that one,
+  at its new position, if it is resent. No Gaussian is ever held twice or
+  not at all, and each chunk is chosen on its own merits.
+  - The first design sent both chunks of a move in the same revision,
+    whatever the budget. On the online map, optimisation moves Gaussians
+    across boundaries all the time, and the moves linked nearly every chunk
+    into one group: revisions of 55 MB came every 10 s instead of 5 MB
+    every second.
+  - The chunks a chosen chunk's moves lead to or come from are added while
+    they fit. The revision's first chunk takes them even over the budget, so
+    that a move waits at most until one of its chunks comes first.
+- **Spend a bandwidth budget.** `--publish-budget` is in bytes per second as
+  sent: the compressed size (about an eighth of the plain one with
+  `int-step-zstd`) while `<topic>/compressed` has subscribers, the plain size
+  otherwise. Each revision takes the dirty chunks in order of the Gaussians
+  that changed, times one plus the revisions they have waited, over one plus
+  their distance from the newest frame in smallest-chunk sides, until it
+  holds `--publish-every` seconds' worth. The messages then go out paced to
+  the budget, and the next revision is planned only once they have.
+- **Bundle chunks.** Chunks go into a message until it would exceed
+  `--message-size` (4 MB as sent); a larger chunk goes alone.
+- **Snapshots** go out every `--snapshot-every` seconds (60), on request
+  through `<topic>/request_snapshot`, and when the first subscriber appears:
+  nothing is planned while there is none. A snapshot is paced like any other
+  revision, so the patches after it wait for it.
 - **Publish through the transport.** The publisher publishes plain chunks.
   Encoding is the transport's job, and only happens for a sub-topic someone
-  subscribes to.
+  subscribes to. The planner runs on the training GPU on a copy of the
+  map, so only the chosen chunks are copied to the host.
 - **Keep SH degree 3 on the online map.** `--publish-sh-degree` below 3 costs
   more than 5 dB there (`splat_compression.md`).
+
+### Measured on the online map
+
+Garden, ReSplat initialisation, 161 frames at 2 per second, 20 s after the
+last, capped at 2 M Gaussians, on Shannon (RTX 4090), with one revision a
+second and the probe (`python3 tools/splat_chunks.py`) subscribed to
+`<topic>/compressed` on the same machine:
+
+| | Steps in 100 s | Final PSNR |
+| --- | --- | --- |
+| Not published | 7,367 | 24.82 dB |
+| Chunks, 5 MB/s | 7,050 | 24.80 dB |
+| Chunks, no budget | 6,485 | 24.76 dB |
+| Chunks, no budget, fixed grid, raw and compressed probes | 5,642 | 24.60 dB |
+
+- With the 5 MB/s budget, revisions came about once a second with about ten
+  chunks each, and the estimate held at 3 to 5 MB/s. Planning took 40 to
+  220 ms of the publisher's thread, building a revision's messages 10 ms,
+  and publishing them 60 ms. A snapshot (177 chunks, 17 messages) took
+  0.2 s to build and 0.7 s to publish.
+- Once the map stopped changing (`--hold`), the probe held exactly the final
+  map's 2,002,610 Gaussians.
+- Without a budget, about 155 of the 167 chunks went out in every revision,
+  about 45 MB/s compressed. A revision took 0.15 s to plan, 0.17 s to build
+  and 0.8 s to publish, mostly the transport encoding it in Python's
+  thread, and training lost 12% of its steps. The probe ended holding the
+  final map's 2,021,621 Gaussians.
+- The first design, with a fixed grid of 9,300 chunks and both raw and
+  compressed probes, lost 23%: building 7,000 chunk messages a revision took
+  0.4 s.
 
 ## Transport
 
@@ -666,6 +738,7 @@ Checked in rviz 14.1.19 (Jazzy):
    - Done: see [The transport as built](#the-transport-as-built).
 5. **Publish chunks.** Give `online_splat_map.py` a chunked publisher with
    dirty tracking and a budget, publishing through the transport.
+   Done: see [Publisher](#publisher).
 6. **Build the chunk display.**
 7. **Measure across a real link.** Wired and Wi-Fi: time to the first full
    map, update latency, frame-time hitches, and the codec's time at both

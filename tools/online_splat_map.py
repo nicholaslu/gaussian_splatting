@@ -84,6 +84,13 @@ and also reads the scene, in both modes. Run it in ReSplat's environment:
 With --publish, the map also goes out as gaussian_splatting_msgs/GaussianSplats
 on --topic every --publish-every seconds, in frame --frame-id (the COLMAP
 world, aligned as resplat_stream.py aligns it); that needs ROS on the path.
+With --publish-chunks it goes out as GaussianSplatsChunks instead
+(splat_chunks.py, docs/chunked_splat_streaming.md): every --publish-every
+seconds a revision with the chunks that changed, the nearest to the newest
+frame first, within --publish-budget. Chunks are the cubes of an octree, split
+where they would hold more than --chunk-capacity Gaussians. Both go through
+gaussian_splatting_transport, so a viewer on another machine subscribes to
+<topic>/compressed.
 """
 
 import argparse
@@ -188,9 +195,10 @@ def read_points3d(path):
     return points
 
 
-# Per-Gaussian labels kept with the parameters, not trained: the ReSplat call
-# and the source frame.
-TAGS = ("chunk", "source")
+# Per-Gaussian labels kept with the parameters, not trained: the ReSplat call,
+# the source frame, and an id for --publish-chunks (int64, copied to the
+# Gaussians densification splits or clones from it).
+TAGS = ("chunk", "source", "uid")
 
 
 def quat_multiply(a, b):
@@ -509,6 +517,7 @@ class OnlineMap:
         self.received = []
         self.streaming = True  # frames still to come
         self.step = 0
+        self.next_uid = 0
         self.lock = threading.Lock()  # guards the parameters against the publisher
 
     # -- feed-forward initialisation -----------------------------------------
@@ -763,7 +772,9 @@ class OnlineMap:
         if source is None:
             source = torch.full((n,), -1.0, device=self.device)
         new = dict(new, chunk=torch.full((n,), float(chunk), device=self.device),
-                   source=source.float().to(self.device))
+                   source=source.float().to(self.device),
+                   uid=torch.arange(self.next_uid, self.next_uid + n, device=self.device))
+        self.next_uid += n
         with self.lock:
             if self.params is None:
                 self.params = torch.nn.ParameterDict(
@@ -1009,7 +1020,7 @@ class OnlineMap:
         writer.writerow(["time_s", "step", "received", "gaussians", "seen_test",
                          "psnr_seen", "ssim_seen", "psnr_all", "ssim_all", "frontier_view",
                          "psnr_frontier", "iters_per_s", "rot_err_deg", "trans_err"])
-        publisher = Publisher(self, a) if a.publish else None
+        publisher = Publisher(self, a) if a.publish or a.publish_chunks else None
 
         try:
             return self.stream_loop(a, out, log, writer, publisher)
@@ -1143,22 +1154,26 @@ class OnlineMap:
 
 
 class Publisher:
-    """Sends the map to RViz from a thread, so optimisation keeps going."""
+    """Sends the map to RViz from a thread, so optimisation keeps going.
+
+    Whole maps go out as GaussianSplats, latched. With --publish-chunks the map
+    goes out as GaussianSplatsChunks revisions instead (splat_chunks.py). Both
+    through gaussian_splatting_transport.
+    """
 
     def __init__(self, online, args):
         import rclpy
+        from rclpy.executors import SingleThreadedExecutor
         from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
         from tf2_ros import StaticTransformBroadcaster
         from gaussian_splatting_msgs.msg import GaussianSplats
+        import gaussian_splatting_transport as gst
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         rs = importlib.import_module("resplat_stream")
+        self.sc = importlib.import_module("splat_chunks")
         self.rs, self.msg_type, self.rclpy = rs, GaussianSplats, rclpy
         rclpy.init()
         self.node = rclpy.create_node("online_splat_map")
-        qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
-                         reliability=ReliabilityPolicy.RELIABLE,
-                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.pub = self.node.create_publisher(GaussianSplats, args.topic, qos)
         self.static_tf = StaticTransformBroadcaster(self.node)
         self.static_tf.sendTransform(rs.transform_msg(
             self.node.get_clock().now().to_msg(), args.map_frame, args.frame_id,
@@ -1167,9 +1182,77 @@ class Publisher:
         self.next_time = 0.0
         self.thread = None
         self.times = []
+        self.last_whole = None
+        self.chunked = self.pub = None
+        mode = (GaussianSplats.RASTERIZE_MODE_ANTIALIASED
+                if args.rasterize_mode == "antialiased" else GaussianSplats.RASTERIZE_MODE_CLASSIC)
+        if args.publish_chunks:
+            size = args.chunk_size or online.scene_scale / 16
+            options = self.sc.ChunkOptions(chunk_size=size, capacity=args.chunk_capacity)
+            self.chunked = self.sc.ChunkedSplatPublisher(
+                self.node, args.topic, frame_id=args.frame_id, sh_degree=args.publish_sh_degree,
+                options=options, rasterize_mode=mode,
+                eps2d=args.eps2d, budget=args.publish_budget * 1e6,
+                message_bytes=args.message_size * 1e6, revision_every=args.publish_every,
+                snapshot_every=args.snapshot_every)
+            print(f"publishing chunks of {size:.3g} to {size * 2 ** options.levels:.3g} units "
+                  f"on {self.chunked.pub.topic_name}")
+        else:
+            qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
+                             reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.pub = gst.Publisher(self.node, GaussianSplats, args.topic, qos)
+        # Spun for the snapshot service, and the transport's parameters.
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(self.node)
+        self.spinner = threading.Thread(target=self.spin, daemon=True)
+        self.spinner.start()
+
+    def spin(self):
+        from rclpy.executors import ExternalShutdownException
+        try:
+            self.executor.spin()
+        except ExternalShutdownException:
+            pass  # SIGINT or SIGTERM: rclpy's handler shut the context down
+
+    @torch.no_grad()
+    def map_state(self):
+        """The map in GaussianSplats' conventions, copied on the GPU.
+
+        A Gaussian densification split or cloned from another carries its id;
+        it gets a fresh one here, kept from then on.
+        """
+        p = self.online.params
+        rest = (self.args.publish_sh_degree + 1) ** 2 - 1
+        n = p["means"].shape[0]
+        rows, new, self.online.next_uid = self.sc.deduplicate_ids(
+            p["uid"].data, self.online.next_uid)
+        if rows.numel():
+            p["uid"].data[rows] = new
+        return self.sc.MapState(
+            ids=p["uid"].detach().clone(),
+            means=p["means"].detach().clone(),
+            scales=p["scales"].detach().exp(),
+            quats=F.normalize(p["quats"].detach(), dim=-1)[:, [1, 2, 3, 0]],
+            opacities=torch.sigmoid(p["opacities"].detach()),
+            sh_dc=p["sh0"].detach()[:, 0].clone(),
+            sh_rest=p["shN"].detach()[:, :rest].reshape(n, -1).clone())
+
+    def focus(self):
+        """Where the robot is: the newest frame's camera centre."""
+        with torch.no_grad():
+            return self.online.pose(self.online.received[-1])[:3, 3].tolist()
 
     def maybe_publish(self, now):
-        if now < self.next_time or self.online.params is None:
+        if self.online.params is None:
+            return
+        if self.chunked is not None:
+            if self.chunked.ready():
+                with self.online.lock:
+                    state = self.map_state()
+                self.chunked.submit(state, self.focus())
+            return
+        if now < self.next_time:
             return
         if self.thread is not None and self.thread.is_alive():
             return
@@ -1204,20 +1287,47 @@ class Publisher:
             setattr(msg, field, self.rs.f32(s[field].numpy()))
         msg.header.stamp = self.node.get_clock().now().to_msg()
         self.pub.publish(msg)
+        self.last_whole = msg
         self.times.append(time.monotonic() - t0)
 
     def finish(self):
         if self.thread is not None:
             self.thread.join()
+        if self.chunked is not None and self.online.params is not None:
+            # The final map, if anyone takes it.
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline and self.chunked.pub.get_subscription_count():
+                if self.chunked.ready():
+                    self.chunked.submit(self.map_state(), self.focus())
+                    break
+                time.sleep(0.05)
         if self.times:
             print(f"published {len(self.times)} maps, {1e3 * np.mean(self.times):.0f} ms each")
         if self.args.hold:
             print("holding the final map; Ctrl-C to stop")
+            state = self.map_state() if self.chunked is not None else None
+            subscribers = 0
             try:
-                self.rclpy.spin(self.node)
+                while self.rclpy.ok():
+                    if self.chunked is not None:
+                        # Nothing changes, so revisions are snapshots for new
+                        # subscribers and on request.
+                        if self.chunked.ready():
+                            self.chunked.submit(state, self.focus())
+                    elif self.last_whole is not None:
+                        # The transport publishes only to subscribers there
+                        # are, so a new one gets the map again.
+                        count = self.pub.get_subscription_count()
+                        if count > subscribers:
+                            self.pub.publish(self.last_whole)
+                        subscribers = count
+                    time.sleep(0.2)
             except KeyboardInterrupt:
                 pass
-        self.rclpy.shutdown()
+        if self.chunked is not None:
+            self.chunked.close()
+        self.executor.shutdown()
+        self.rclpy.try_shutdown()
 
 
 def main():
@@ -1317,15 +1427,32 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--save-map-at", type=float, nargs="*", default=[],
                         help="stream times (s) at which to save the map to <out>/map_<t>s.pt")
-    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--publish", action="store_true",
+                        help="publish the whole map as GaussianSplats")
+    parser.add_argument("--publish-chunks", action="store_true",
+                        help="publish the map as GaussianSplatsChunks revisions instead")
+    parser.add_argument("--chunk-size", type=float, default=0.0,
+                        help="--publish-chunks: side of the smallest chunk's cube; 0: a "
+                             "sixteenth of the scene scale")
+    parser.add_argument("--chunk-capacity", type=int, default=65536,
+                        help="--publish-chunks: Gaussians above which a chunk is split")
+    parser.add_argument("--publish-budget", type=float, default=0.0,
+                        help="--publish-chunks: MB per second as sent; 0: no limit")
+    parser.add_argument("--message-size", type=float, default=4.0,
+                        help="--publish-chunks: MB per message as sent")
+    parser.add_argument("--snapshot-every", type=float, default=60.0,
+                        help="--publish-chunks: seconds between snapshots; 0: only on "
+                             "request and for new subscribers")
     parser.add_argument("--publish-every", type=float, default=2.0)
     parser.add_argument("--publish-sh-degree", type=int, default=3, choices=range(4))
     parser.add_argument("--topic", default="/gaussian_splats")
     parser.add_argument("--frame-id", default="colmap")
     parser.add_argument("--map-frame", default="map")
     parser.add_argument("--hold", action="store_true",
-                        help="with --publish, keep serving the final map")
+                        help="with --publish or --publish-chunks, keep serving the final map")
     args = parser.parse_args()
+    # Line by line, so that a log written to a file is current.
+    sys.stdout.reconfigure(line_buffering=True)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     OnlineMap(args).run()
