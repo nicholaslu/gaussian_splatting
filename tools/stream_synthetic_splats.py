@@ -16,6 +16,9 @@ can measure the transport from header.stamp.
     # the same stream as a subscriber sees it: rate, size and latency
     stream_synthetic_splats.py --probe
 
+    # a count that changes every message, as an optimised map's does
+    stream_synthetic_splats.py --views 32 --height 252 --width 252 --vary-count 0.02
+
 Building a message is timed separately from publishing it, since a real
 model's node pays both after inference.
 """
@@ -81,9 +84,11 @@ class Scene:
         self.sh_rest = np.zeros((n, coefficients, 3), np.float32)
         self.count = n
 
-    def message(self, t, frame_id):
-        depth = 3.0 + 0.4 * np.sin(4.0 * self.u + 2.0 * t) * np.cos(3.0 * self.v - t)
-        rays = np.concatenate(self.rays, axis=0)
+    def message(self, t, frame_id, count=None):
+        """The message at time t, of its first `count` splats (default: all)."""
+        n = self.count if count is None else count
+        depth = 3.0 + 0.4 * np.sin(4.0 * self.u[:n] + 2.0 * t) * np.cos(3.0 * self.v[:n] - t)
+        rays = np.concatenate(self.rays, axis=0)[:n]
         means = rays * depth[:, None]
         scale = (depth * self.pixel_angle * 0.7).astype(np.float32)
         msg = GaussianSplats()
@@ -94,10 +99,10 @@ class Scene:
         msg.sh_degree = self.sh_degree
         msg.means = f32(means)
         msg.scales = f32(np.repeat(scale[:, None], 3, axis=1))
-        msg.quats = f32(self.quats)
-        msg.opacities = f32(self.opacities)
-        msg.sh_dc = f32(self.sh_dc)
-        msg.sh_rest = f32(self.sh_rest)
+        msg.quats = f32(self.quats[:n])
+        msg.opacities = f32(self.opacities[:n])
+        msg.sh_dc = f32(self.sh_dc[:n])
+        msg.sh_rest = f32(self.sh_rest[:n])
         return msg
 
     def message_bytes(self):
@@ -123,6 +128,7 @@ class Streamer(Node):
         super().__init__("synthetic_splat_streamer")
         self.args = args
         self.scene = Scene(args.views, args.height, args.width, args.sh_degree)
+        self.rng = np.random.default_rng(0)
         self.publisher = self.create_publisher(GaussianSplats, args.topic, qos_profile(args))
         self.get_logger().info(
             f"{self.scene.count} splats per message, {self.scene.message_bytes() / 1e6:.1f} MB, "
@@ -142,7 +148,13 @@ class Streamer(Node):
             # Running late drops ticks rather than bursting to catch up.
             next_tick = max(next_tick, time.monotonic())
             t0 = time.monotonic()
-            msg = self.scene.message(t0 - start, self.args.frame_id)
+            count = None
+            if self.args.vary_count > 0:
+                # A different count every message, as a growing and pruned map
+                # sends: the display reallocates for each one.
+                drop = int(self.rng.integers(1, max(2, int(self.scene.count * self.args.vary_count))))
+                count = self.scene.count - drop
+            msg = self.scene.message(t0 - start, self.args.frame_id, count)
             t1 = time.monotonic()
             msg.header.stamp = self.get_clock().now().to_msg()
             self.publisher.publish(msg)
@@ -196,6 +208,9 @@ def main():
     parser.add_argument("--duration", type=float, default=20.0, help="seconds")
     parser.add_argument("--depth", type=int, default=1, help="QoS history depth")
     parser.add_argument("--best-effort", action="store_true")
+    parser.add_argument("--vary-count", type=float, default=0.0,
+                        help="drop a random 1 to this fraction of the splats from each message, "
+                             "so that every message has a different count; 0: constant")
     parser.add_argument("--probe", action="store_true",
                         help="subscribe and report timing instead of publishing")
     args = parser.parse_args()
