@@ -1,4 +1,4 @@
-"""Tests of splat_chunks.py: the planner, the messages, and the assembler.
+"""Tests of gaussian_splatting_transport.chunks: the planner, the messages, the assembler.
 
     python3 -m pytest tools/test_splat_chunks.py
 
@@ -17,8 +17,7 @@ import numpy as np
 import pytest
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import splat_chunks as sc  # noqa: E402
+from gaussian_splatting_transport import chunks as sc
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else []) + \
     (["mps"] if torch.backends.mps.is_available() else [])

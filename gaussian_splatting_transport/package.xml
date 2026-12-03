@@ -23,6 +23,10 @@
 
   <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <!-- gaussian_splatting_transport.chunks, the chunked map stream; it also
+       needs PyTorch, from pip, which nothing else here does. -->
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>

@@ -85,7 +85,7 @@ With --publish, the map also goes out as gaussian_splatting_msgs/GaussianSplats
 on --topic every --publish-every seconds, in frame --frame-id (the COLMAP
 world, aligned as resplat_stream.py aligns it); that needs ROS on the path.
 With --publish-chunks it goes out as GaussianSplatsChunks instead
-(splat_chunks.py, docs/chunked_splat_streaming.md): every --publish-every
+(gaussian_splatting_transport.chunks, docs/chunked_splat_streaming.md): every --publish-every
 seconds a revision with the chunks that changed, the nearest to the newest
 frame first, within --publish-budget. Chunks are the cubes of an octree, split
 where they would hold more than --chunk-capacity Gaussians. Both go through
@@ -1157,7 +1157,7 @@ class Publisher:
     """Sends the map to RViz from a thread, so optimisation keeps going.
 
     Whole maps go out as GaussianSplats, latched. With --publish-chunks the map
-    goes out as GaussianSplatsChunks revisions instead (splat_chunks.py). Both
+    goes out as GaussianSplatsChunks revisions instead (gaussian_splatting_transport.chunks). Both
     through gaussian_splatting_transport.
     """
 
@@ -1170,7 +1170,8 @@ class Publisher:
         import gaussian_splatting_transport as gst
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         rs = importlib.import_module("resplat_stream")
-        self.sc = importlib.import_module("splat_chunks")
+        from gaussian_splatting_transport import chunks
+        self.sc = chunks
         self.rs, self.msg_type, self.rclpy = rs, GaussianSplats, rclpy
         rclpy.init()
         self.node = rclpy.create_node("online_splat_map")

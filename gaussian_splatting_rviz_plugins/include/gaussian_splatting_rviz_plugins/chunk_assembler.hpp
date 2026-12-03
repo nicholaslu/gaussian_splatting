@@ -22,10 +22,10 @@ namespace gaussian_splatting_rviz_plugins
 // as docs/chunked_splat_streaming.md ("Subscriber behaviour") specifies. It
 // holds the chunks of incomplete revisions, applies revisions in order, lets a
 // snapshot apply whatever is held, drops everything for a new session, and
-// says when a snapshot is needed. tools/splat_chunks.py's ChunkedMapAssembler
-// is the reference; this one does not hold the map itself, only which chunk
-// ids it has, and hands each completed revision over as the chunks to remove
-// and the chunks to replace.
+// says when a snapshot is needed. The ChunkedMapAssembler of
+// gaussian_splatting_transport.chunks is the reference; this one does not hold
+// the map itself, only which chunk ids it has, and hands each completed
+// revision over as the chunks to remove and the chunks to replace.
 //
 // A chunk that cannot be shown is turned into a removal of its id, so that
 // its revision still completes: one whose type, rasterize_mode, eps2d or

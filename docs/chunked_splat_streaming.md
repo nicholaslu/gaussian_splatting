@@ -306,7 +306,7 @@ Deliberately left out of the first version:
 ## Publisher
 
 The message fixes what a subscriber can rely on. How well it works over a
-link is up to the publisher. For the online map, in `tools/splat_chunks.py`
+link is up to the publisher. For the online map, in `gaussian_splatting_transport.chunks`
 (`ChunkPlanner` and `ChunkedSplatPublisher`), used by
 `tools/online_splat_map.py --publish-chunks`:
 
@@ -372,7 +372,7 @@ link is up to the publisher. For the online map, in `tools/splat_chunks.py`
 
 Garden, ReSplat initialisation, 161 frames at 2 per second, 20 s after the
 last, capped at 2 M Gaussians, on Shannon (RTX 4090), with one revision a
-second and the probe (`python3 tools/splat_chunks.py`) subscribed to
+second and the probe (`python3 -m gaussian_splatting_transport.chunks`) subscribed to
 `<topic>/compressed` on the same machine:
 
 | | Steps in 100 s | Final PSNR |

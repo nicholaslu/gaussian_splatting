@@ -4,7 +4,7 @@
 A camera flies a lawnmower path over rippled ground. At every step it maps
 the ground under it, as an online map does: it adds Gaussians around itself,
 refines some of those already nearby (colour and opacity change), and prunes
-a few. The map goes out through splat_chunks.ChunkedSplatPublisher as
+a few. The map goes out through gaussian_splatting_transport.chunks.ChunkedSplatPublisher as
 GaussianSplatsChunks revisions, on <topic> and <topic>/compressed, with the
 snapshot service on <topic>/request_snapshot, as online_splat_map.py
 --publish-chunks publishes a real one.
@@ -16,7 +16,7 @@ snapshot service on <topic>/request_snapshot, as online_splat_map.py
     stream_synthetic_map.py --topic /splat_map --budget 5 --device cuda
 
     # the reference subscriber, which checks what it holds
-    splat_chunks.py --topic /splat_map --transport compressed
+    python3 -m gaussian_splatting_transport.chunks --topic /splat_map --transport compressed
 
 In RViz, add a GaussianSplattingChunks display on /splat_map or
 /splat_map/compressed, with the fixed frame "map".
@@ -27,12 +27,10 @@ import math
 import sys
 import threading
 import time
-from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import splat_chunks as sc  # noqa: E402
+from gaussian_splatting_transport import chunks as sc
 
 SH_C0 = 0.28209479177387814
 
