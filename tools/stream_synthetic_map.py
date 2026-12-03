@@ -12,8 +12,8 @@ snapshot service on <topic>/request_snapshot, as online_splat_map.py
     # 10,000 Gaussians a step, 2 steps a second, up to 2 million
     stream_synthetic_map.py --topic /splat_map
 
-    # within 5 MB/s, as across a link
-    stream_synthetic_map.py --topic /splat_map --budget 5
+    # within 5 MB/s, as across a link, planned on the GPU
+    stream_synthetic_map.py --topic /splat_map --budget 5 --device cuda
 
     # the reference subscriber, which checks what it holds
     splat_chunks.py --topic /splat_map --transport compressed
@@ -38,27 +38,29 @@ SH_C0 = 0.28209479177387814
 
 
 class SyntheticMap:
-    """The map, as tensors on the CPU, and the camera that grows it."""
+    """The map, as tensors on one device, and the camera that grows it."""
 
     def __init__(self, args):
         self.args = args
-        self.generator = torch.Generator().manual_seed(args.seed)
+        self.device = torch.device(args.device)
+        self.generator = torch.Generator(device=self.device).manual_seed(args.seed)
         self.rest = 3 * ((args.sh_degree + 1) ** 2 - 1)
-        self.ids = torch.zeros(0, dtype=torch.int64)
-        self.means = torch.zeros(0, 3)
-        self.scales = torch.zeros(0, 3)
-        self.quats = torch.zeros(0, 4)
-        self.opacities = torch.zeros(0)
-        self.sh_dc = torch.zeros(0, 3)
-        self.sh_rest = torch.zeros(0, self.rest)
+        d = self.device
+        self.ids = torch.zeros(0, dtype=torch.int64, device=d)
+        self.means = torch.zeros(0, 3, device=d)
+        self.scales = torch.zeros(0, 3, device=d)
+        self.quats = torch.zeros(0, 4, device=d)
+        self.opacities = torch.zeros(0, device=d)
+        self.sh_dc = torch.zeros(0, 3, device=d)
+        self.sh_rest = torch.zeros(0, self.rest, device=d)
         self.next_id = 0
         self.step_index = 0
 
     def rand(self, *shape):
-        return torch.rand(*shape, generator=self.generator)
+        return torch.rand(*shape, generator=self.generator, device=self.device)
 
     def randn(self, *shape):
-        return torch.randn(*shape, generator=self.generator)
+        return torch.randn(*shape, generator=self.generator, device=self.device)
 
     def camera(self):
         """A lawnmower path over the area: rows along x, 2 m apart along y."""
@@ -68,7 +70,7 @@ class SyntheticMap:
         along = travelled % a.area
         x = along if row % 2 == 0 else a.area - along
         y = (row * 2.0) % a.area
-        return torch.tensor([x, y, 3.0])
+        return torch.tensor([x, y, 3.0], device=self.device)
 
     @staticmethod
     def ground(xy):
@@ -88,7 +90,7 @@ class SyntheticMap:
             self.opacities[pick] = (self.opacities[pick] + 0.1 * self.randn(pick.numel())
                                     ).clamp(0.05, 0.99)
             drop = nearby[self.rand(nearby.numel()) < a.prune]
-            keep = torch.ones(len(self.ids), dtype=torch.bool)
+            keep = torch.ones(len(self.ids), dtype=torch.bool, device=self.device)
             keep[drop] = False
             for name in ("ids", "means", "scales", "quats", "opacities", "sh_dc", "sh_rest"):
                 setattr(self, name, getattr(self, name)[keep])
@@ -106,7 +108,8 @@ class SyntheticMap:
             scales[:, 2] *= 0.2
             quats = self.randn(n, 4)
             quats = quats / quats.norm(dim=1, keepdim=True)
-            self.ids = torch.cat([self.ids, torch.arange(self.next_id, self.next_id + n)])
+            self.ids = torch.cat([self.ids, torch.arange(self.next_id, self.next_id + n,
+                                                         device=self.device)])
             self.next_id += n
             self.means = torch.cat([self.means, torch.cat([xy, z[:, None]], 1)])
             self.scales = torch.cat([self.scales, scales])
@@ -148,6 +151,8 @@ def main():
     parser.add_argument("--publish-every", type=float, default=1.0, help="seconds per revision")
     parser.add_argument("--snapshot-every", type=float, default=60.0, help="seconds")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="cpu",
+                        help="where the map lives and the chunks are planned, e.g. cuda")
     args = parser.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -170,7 +175,8 @@ def main():
         except ExternalShutdownException:
             pass
 
-    threading.Thread(target=spin, daemon=True).start()
+    spinner = threading.Thread(target=spin, daemon=True)
+    spinner.start()
     print(f"publishing on {publisher.pub.topic_name}; snapshots on "
           f"{publisher.pub.topic_name}/request_snapshot")
 
@@ -194,6 +200,8 @@ def main():
     finally:
         publisher.close(wait=False)
         executor.shutdown()
+        # Before the node goes: on Humble, a spin still in progress then aborts.
+        spinner.join(timeout=5)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

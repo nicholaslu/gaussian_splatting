@@ -3,7 +3,7 @@
 Status: in progress. The shared renderer, the messages, the codec, the
 transport, the chunked publisher and the chunk display are implemented (steps
 2 to 6 of the [order of work](#order-of-work)). Measuring across a real link
-is not done yet.
+(step 7) is partly done: see [Across a real link](#across-a-real-link).
 
 A robot that keeps improving a Gaussian splat map from its camera, such as
 `tools/online_splat_map.py`, has to get that map to a viewer. This note covers
@@ -780,8 +780,10 @@ Gaussians at degree 1 through `/splat_map/compressed` on one machine:
 - Each snapshot of the full map, 97 chunks in 6 messages, was applied in 16
   to 21 ms. Replacing a chunk with as many primitives writes over its ranges,
   so a snapshot of an unchanged map moves nothing.
-- The 3 s outlier was the publisher: planning on the CPU at 2 million rows
-  took that long. The stamp is the time of the map state, before planning.
+- The 3 s outlier came while planning on the CPU at 2 million rows took
+  seconds. `ChunkedSplatPublisher` stamps a revision after planning it, when
+  it builds the messages, so the planning itself is not in the figure; what
+  held those messages back was not pinned down.
 - Started after the publisher, the display asked for a snapshot after 1 s and
   took the patches after it in order. A publisher restarted under it (a new
   session) replaced the map.
@@ -805,6 +807,151 @@ preparation), with the synthetic map at 1,000,000 Gaussians:
   chunks, into buffers allocated afresh) was applied in 57 ms.
 - Both Ogre builds compile, and `test_chunk_assembler` passes there
   (`tools/check_linux_build.sh` now runs the plug-in's tests).
+
+## Across a real link
+
+Measured on 2026-12-03 and 04. The publisher was Shannon (i9-14900KF, RTX
+4090, Humble) running `tools/stream_synthetic_map.py --sh-degree 3 --device
+cuda`: 20,000 Gaussians added a second up to 2,000,000, refining and pruning
+around the camera, a revision a second and a snapshot every 60 s. The viewer
+was RViz on the Mac (MacBook Air M3, Jazzy, Metal) with a
+`GaussianSplattingChunks` display and `GSPLAT_CHUNK_TIMING_LOG`, started once
+the map held about 1,000,000 Gaussians (about 550,000 for the shorter runs).
+The publisher's calls were timed by wrapping the transport's Python
+`Publisher.publish` and `compress`, the bytes each machine put on or took off
+the interface were sampled twice a second, and the clocks' offset was
+measured over DDS, NTP-style, and taken out of the stamp-based figures.
+
+What the figures include:
+
+- **Stamp to drawn** runs from when the publisher built the revision's
+  messages, after planning it (30 to 300 ms on the GPU here), to the first
+  frame drawn with it applied.
+- **Longest frame** is the longest interval between two of the display's
+  `update()` calls since the revision before. RViz calls it at 30 Hz, so 33 ms
+  is a frame on time and 66 ms is one frame missed.
+- **Synthetic load.** The synthetic map changes far more than a real one: a
+  revision replaces 10 to 20 whole chunks, so about 6 MB/s compressed (50 MB/s
+  raw) is generated against the 4.7 MB/s raw of new Gaussians.
+
+### The codec at both ends
+
+The messages of a snapshot of the synthetic map at 1,000,000 Gaussians,
+degree 3: 236 MB raw in 30 messages of about 8 MB.
+
+| | `int-step-zstd`: encode | decode | `float32-shuffle-zstd`: encode | decode |
+| --- | ---: | ---: | ---: | ---: |
+| Mac (M3) | 0.33 s, 725 MB/s | 0.11 s, 2,060 MB/s | 0.18 s, 1,330 MB/s | 0.10 s, 2,370 MB/s |
+| Shannon | 0.34 s, 700 MB/s | 0.09 s, 2,700 MB/s | 0.22 s, 1,050 MB/s | 0.10 s, 2,250 MB/s |
+
+`int-step-zstd` made it 31 MB (7.6 times smaller), `float32-shuffle-zstd`
+198 MB (1.2 times). While streaming, the publisher spent 39 ms median
+encoding each message (about 25 MB raw, since the publisher sizes messages
+by their compressed estimate), 6 s in 90 s, on its own thread. Decoding the
+same message on the Mac takes about 12 ms, on RViz's main thread (see
+[Frame time](#frame-time)).
+
+### Lab network, Shannon wired to the Mac's Wi-Fi
+
+Shannon on 1 GbE, the Mac on Wi-Fi 6 (160 MHz) through the same access point,
+Fast DDS over UDP unicast, writers as `rmw_fastrtps` makes them
+(synchronous, unpaced), compressed, no budget:
+
+- The first map (1,027,145 Gaussians, 32 MB in 10 messages) came **70 s**
+  after subscribing, although the publisher had sent it in under a second.
+  The next revision was complete 82 s after its stamp; the run ended there.
+- The Mac's Wi-Fi took in 2.8 GB in 92 s, 33 MB/s, to deliver about 45 MB.
+  Shannon writes each 4 MB message at gigabit rate in 64 KB datagrams, which
+  the access point can forward only at the radio's rate. Datagrams are
+  dropped, a datagram lost is a sample incomplete, and reliability resends it
+  as fast again. Each `publish()` blocked for 0.8 s, and ssh to Shannon over
+  the same Wi-Fi dropped.
+
+So **over Wi-Fi the writer has to be paced below the link's rate**, by a
+flow controller (as `tools/fastdds_large_sample.xml` does, at 80 MB/s, too
+fast for this link). Paced runs on this network are still to do: the Mac had
+left it before they ran.
+
+Shannon's Wi-Fi adapter could not be measured as a sender: it shares a subnet
+with the wired interface, and without policy routing, which needs root, the
+kernel sends from either address through the wired one.
+
+### Through Tailscale
+
+The Mac on another network, reaching Shannon through a direct WireGuard
+tunnel: 11 ms round trip, about 33 MB/s for a TCP stream. Shannon is shared
+into the Mac's tailnet, and a shared machine cannot open connections to the
+devices it is shared with, so UDP discovery from Shannon was dropped. Fast
+DDS's TCPv4 transport works: Shannon listens, the Mac connects, and
+everything flows over that connection (between Humble's Fast DDS 2.6 and
+Jazzy's too). A flow controller needs an asynchronous writer, which
+`rmw_fastrtps` only leaves alone with `RMW_FASTRTPS_PUBLICATION_MODE=AUTO`;
+otherwise it makes every writer synchronous and creating the publisher fails.
+
+Pacing, compressed, no budget, the map at about 550,000 Gaussians when RViz
+subscribed:
+
+| Writer | First map | Patches, stamp to drawn: median / 95th pct | Sent / payload | Longest `publish()` |
+| --- | ---: | ---: | ---: | ---: |
+| Unpaced | 1.78 s | 810 / 1,288 ms | 1.7 | 2,770 ms |
+| Paced, 30 MB/s | 1.20 s | 623 / 895 ms | 1.0 | 119 ms |
+| Paced, 20 MB/s | 1.56 s | 706 / 1,525 ms | 1.0 | 736 ms |
+| Paced, 10 MB/s | 3.13 s | 4,404 / 5,656 ms | 0.9 | 51 ms |
+
+Even over TCP, an unpaced writer put two thirds more bytes on the wire than
+its payload and stalled the publisher for seconds; paced at 30 MB/s, just
+under the tunnel's rate, nothing was resent. At 10 MB/s the generated 6 MB/s plus overhead did not
+fit, and the patches queued.
+
+Paced at 30 MB/s, the map at about 1,000,000 Gaussians when RViz subscribed:
+
+| Transport, budget | First map | Patches, stamp to drawn: median / 95th pct / max | Link, median |
+| --- | ---: | ---: | ---: |
+| Compressed, none | 3.50 s | 526 / 956 / 2,910 ms | 5.3 MB/s |
+| Compressed, 5 MB/s | 7.02 s | 416 / 708 / 1,983 ms | 3.7 MB/s |
+| Raw, none | 12.93 s | 23,191 / 33,502 / 33,502 ms | 23.8 MB/s |
+| Raw, 5 MB/s | 47.01 s | 1,386 / 4,104 / 4,104 ms | 4.8 MB/s |
+
+- **Compressed** is the transport for a link: the first million came in
+  3.5 s (33 MB), and the periodic snapshot of the whole 2,000,000 (88
+  chunks, 16 messages, 62 MB) was complete 3 s after its stamp.
+- **The budget** holds the link at what it is given; its patches look faster
+  only because each takes fewer chunks, leaving the rest for later
+  revisions. The figure does not show how stale those are.
+- **Raw without a budget** generates 51 MB/s for a link of 24: the writer's
+  history (KEEP_ALL, asynchronous) grows without bound, and patches arrived
+  23 to 33 s late. The publisher's budget does not know the link; it has to
+  be set to fit it.
+
+### Frame time
+
+Over the link, the longest frame between revisions was 60 ms median and
+86 ms at most with the compressed transport (none over 100 ms in 100
+revisions), and 35 ms median with raw. With publisher and RViz on the Mac,
+on loopback, at the same rates:
+
+| | Longest frame: median / 95th pct / max | Applying patches: median / max |
+| --- | ---: | ---: |
+| Raw | 35 / 60 / 163 ms | 15 / 155 ms |
+| Compressed | 44 / 48 / 98 ms | 8 / 34 ms |
+
+RViz spins its node on its main thread
+(`VisualizationManager::onUpdate` calls `spin_some`), so a subscription's
+callback takes frame time: deserialising a raw message of tens of megabytes,
+or decoding a compressed one (about 12 ms for 25 MB raw on the Mac). Across
+the link, compressed messages arrive one at a time, and most revisions cost
+one missed frame. Giving the subscription its own callback group, spun on a
+thread of the display's, would leave the main thread only the 8 ms median of
+applying a revision.
+
+### Still to measure
+
+- Paced UDP on the lab network, wired to Wi-Fi, and Wi-Fi to Wi-Fi (the Mac
+  publishing to Shannon's Wi-Fi address, Shannon showing).
+- A real online map (`online_splat_map.py --publish-chunks`) across the link.
+  Its rates are far lower than the synthetic map's: 3 to 5 MB/s with the
+  budget, about ten chunks a revision
+  ([Measured on the online map](#measured-on-the-online-map)).
 
 ## Order of work
 
@@ -835,4 +982,5 @@ preparation), with the synthetic map at 1,000,000 Gaussians:
    [The chunk display as built](#the-chunk-display-as-built).
 7. **Measure across a real link.** Wired and Wi-Fi: time to the first full
    map, update latency, frame-time hitches, and the codec's time at both
-   ends.
+   ends. Partly done: see [Across a real link](#across-a-real-link), which
+   lists what is left.
