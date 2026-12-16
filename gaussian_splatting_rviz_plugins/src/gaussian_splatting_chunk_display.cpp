@@ -88,7 +88,7 @@ void GaussianSplattingChunkDisplay::onInitialize()
       std::fprintf(
         timing_log_,
         "session,revision,snapshot,messages,replaced,removed,count,first_ms,complete_ms,"
-        "apply_ms,drawn_ms,max_frame_ms\n");
+        "apply_ms,drawn_ms,max_frame_ms,frames,frames_ms\n");
     } else {
       RCLCPP_WARN(
         rclcpp::get_logger("gaussian_splatting_rviz_plugins"),
@@ -397,8 +397,10 @@ void GaussianSplattingChunkDisplay::update(float wall_dt, float ros_dt)
   _RosTopicDisplay::update(wall_dt, ros_dt);
   const auto now = Clock::now();
   if (last_update_) {
-    max_frame_ms_ = std::max(
-      max_frame_ms_, std::chrono::duration<double, std::milli>(now - *last_update_).count());
+    const double frame_ms = std::chrono::duration<double, std::milli>(now - *last_update_).count();
+    max_frame_ms_ = std::max(max_frame_ms_, frame_ms);
+    ++frames_;
+    frames_ms_ += frame_ms;
   }
   last_update_ = now;
   if (renderer_->takeResendRequest()) {
@@ -500,15 +502,19 @@ void GaussianSplattingChunkDisplay::recordTiming(const RevisionTiming & timing)
 {
   RevisionTiming t = timing;
   t.max_frame_ms = max_frame_ms_;
+  t.frames = frames_;
+  t.frames_ms = frames_ms_;
   max_frame_ms_ = 0.0;
+  frames_ = 0;
+  frames_ms_ = 0.0;
   recent_timings_.push_back(t);
   if (timing_log_) {
     std::fprintf(
-      timing_log_, "%llu,%llu,%d,%zu,%zu,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.1f\n",
+      timing_log_, "%llu,%llu,%d,%zu,%zu,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.1f,%zu,%.1f\n",
       static_cast<unsigned long long>(t.session),  // NOLINT
       static_cast<unsigned long long>(t.revision),  // NOLINT
       t.snapshot ? 1 : 0, t.messages, t.replaced, t.removed, t.count, t.first_ms,
-      t.complete_ms, t.apply_ms, t.drawn_ms, t.max_frame_ms);
+      t.complete_ms, t.apply_ms, t.drawn_ms, t.max_frame_ms, t.frames, t.frames_ms);
     std::fflush(timing_log_);
   }
 }

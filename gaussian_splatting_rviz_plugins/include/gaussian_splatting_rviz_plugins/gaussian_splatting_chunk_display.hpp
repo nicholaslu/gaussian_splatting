@@ -125,6 +125,10 @@ private:
     // that runs on RViz's main thread between frames (taking and decoding
     // messages runs on the receive thread).
     double max_frame_ms = 0.0;
+    // The frames over the same interval, and their total time: the frame
+    // rate while revisions arrive.
+    std::size_t frames = 0;
+    double frames_ms = 0.0;
     Clock::time_point at;
   };
   void recordTiming(const RevisionTiming & timing);
@@ -132,6 +136,8 @@ private:
   void revisionDrawn();
   bool revision_undrawn_ = false;
   double max_frame_ms_ = 0.0;
+  std::size_t frames_ = 0;
+  double frames_ms_ = 0.0;
   std::optional<Clock::time_point> last_update_;
   RevisionTiming undrawn_revision_;
   std::deque<RevisionTiming> recent_timings_;
