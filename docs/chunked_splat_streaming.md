@@ -945,6 +945,33 @@ callback group, spun on a receive thread of the display's, which leaves the
 main thread only applying a revision (see
 [Receiving off the main thread](#receiving-off-the-main-thread)).
 
+### Receiving off the main thread
+
+The chunk display's subscription has a callback group of its own, spun on a
+receive thread of the display's; the queued signal still hands each message
+to the main thread, which applies revisions as before.
+
+Measured on Shannon (RTX 4090, GL 4.3) by replaying a recorded
+`/garden_chunks/compressed` stream of a live Garden run
+(`online_splat_map.py`, 2.1 million Gaussians, no budget; 73 revisions of
+about 17 messages and 160 chunks each), with the GPU free of training. With
+RViz's frame cap and vsync off:
+
+| | Main thread CPU | Receive thread CPU | Frames per second | Longest frame per revision, median | Applying, median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Taken on the main thread | 20.5% | - | 733 | 61 ms | 60 ms |
+| Taken on the receive thread | 8.1% | 12.7% | 849 | 62 ms | 60 ms |
+
+- Decoding took about an eighth of the main thread's time, and now takes
+  none of it.
+- With the 60 Hz cap both hold 60 fps: on this machine decoding (about 8 ms a
+  message) fits in a frame either way. It counts where frames are already
+  long, as on the M3, where a message's decoding cost a frame.
+- The hitch left is applying a revision: about 60 ms for 160 chunks, in one
+  frame. A budget keeps revisions small (12 ms for 12 chunks at 50 MB/s).
+- While the map was trained on the same GPU, the longest frame was about
+  270 ms either way: the frame waits for the GPU, which training keeps busy.
+
 ### Still to measure
 
 - Paced UDP on the lab network, wired to Wi-Fi, and Wi-Fi to Wi-Fi (the Mac
