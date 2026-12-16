@@ -1002,8 +1002,11 @@ bool SplatRenderer::validate(const GaussianSplats & msg, std::size_t & count)
   }
 
   // The OpenGL vertex program indexes texels in floats, so past 2^24 texels it
-  // reads the wrong record for some splats. Metal indexes in uint and is exact.
-  if (!surfels && !usesMetalRenderSystem() && count * kTexelsPerSplat > kMaxGlslExactTexels) {
+  // reads the wrong record for some splats. Metal indexes in uint and is exact,
+  // and OpenGL 4.3 preparation reads the splats from buffers, not the texture.
+  if (!surfels && !usesMetalRenderSystem() && !gpu_view_preparation_ &&
+    count * kTexelsPerSplat > kMaxGlslExactTexels)
+  {
     setStatus(
       rviz_common::properties::StatusProperty::Warn, "Message",
       QString(
@@ -1031,18 +1034,18 @@ void SplatRenderer::registerOgreResources()
     rgm.createResourceGroup(kResourceGroup);
   }
 
-  const std::string share_dir =
-    ament_index_cpp::get_package_share_directory("gaussian_splatting_rviz_plugins");
-  const std::string media_dir = share_dir + "/ogre_media";
+  // Once per process: another display has set the group up already.
+  if (!rgm.isResourceGroupInitialised(kResourceGroup)) {
+    const std::string share_dir =
+      ament_index_cpp::get_package_share_directory("gaussian_splatting_rviz_plugins");
+    const std::string media_dir = share_dir + "/ogre_media";
 
-  if (usesMetalRenderSystem()) {
-    rgm.addResourceLocation(media_dir + "/materials/scriptsMetal", "FileSystem", kResourceGroup);
-    rgm.addResourceLocation(media_dir + "/materials/programs/Metal", "FileSystem", kResourceGroup);
-  } else {
-    rgm.addResourceLocation(media_dir + "/materials/scripts", "FileSystem", kResourceGroup);
-    rgm.addResourceLocation(media_dir + "/materials/programs/GLSL", "FileSystem", kResourceGroup);
+    const char * const scripts = usesMetalRenderSystem() ? "scriptsMetal" : "scripts";
+    const char * const programs = usesMetalRenderSystem() ? "programs/Metal" : "programs/GLSL";
+    rgm.addResourceLocation(media_dir + "/materials/" + scripts, "FileSystem", kResourceGroup);
+    rgm.addResourceLocation(media_dir + "/materials/" + programs, "FileSystem", kResourceGroup);
+    rgm.initialiseResourceGroup(kResourceGroup);
   }
-  rgm.initialiseResourceGroup(kResourceGroup);
 
   // Clone the shared material so that eps2d / rasterize_mode set from one
   // message cannot leak into another display instance.
