@@ -455,9 +455,19 @@ While the camera moves, the display prepares incrementally: every frame draws
 the newest complete order reprojected, and the next order is built one step a
 frame, five steps of comparable cost (culling, each half of the colour, each
 half of the sort). An order built for the camera of one frame is drawn from
-four to eight frames later; building culls against a frustum 15% wider, so
-turning uncovers no gaps; the first frame the camera stands still is prepared
-exactly. Only the orders'
+four to eight frames later, so building culls against a wider frustum: 15%
+wider about the camera, for turning, with its apex and near plane pulled back
+along the view by the camera's movement over the last frames scaled to an
+order's life (the distance it backs away plus its sideways movement over the
+widened half angle, times 1.5), for zooming out and panning. That alone still
+left gaps at the edges when zooming out: the first frames after the camera
+starts moving draw the order culled exactly for it standing still, and a notch
+of the wheel moves the camera further in one frame than the last frames
+predict. So before each incremental frame the display checks that every corner
+of the camera's frustum lies inside the frustum the order being drawn was
+culled with, and where one does not, prepares that frame whole, for the
+widened frustum, and goes on incrementally from it. The first frame the camera
+stands still is prepared exactly. Only the orders'
 counts are kept twice: the survivors in draw order are replaced as a build
 completes, by which point nothing reads the old ones. The Incremental
 Preparation property turns it off. Both verifiers check that frames drawing an
