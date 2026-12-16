@@ -124,6 +124,11 @@ constexpr unsigned int kMaxTextureDimension = 16384;
 // GLSL 120 has no integer texel fetch, so the OpenGL path addresses the data
 // texture in floats and is exact only below 2^24 texels.
 constexpr std::size_t kMaxGlslExactTexels = 1u << 24;
+// An incremental draw order is drawn from up to this many frames after the
+// camera it was culled for (it takes five to build, and is replaced once the
+// next is complete), and the camera may speed up meanwhile, as zooming does.
+constexpr std::size_t kIncrementalLifetimeFrames = 8;
+constexpr float kIncrementalMotionSafety = 1.5f;
 
 // The smallest whole number of splats' worth of texels that is at least wanted.
 unsigned int roundUpToWholeSplats(std::size_t wanted)
@@ -1823,6 +1828,10 @@ void SplatRenderer::sortIndexBuffer()
 
   const Ogre::Vector3 camera_position = camera->getDerivedPosition();
   const Ogre::Vector3 camera_direction = camera->getDerivedDirection();
+  recent_camera_positions_.push_back(camera_position);
+  while (recent_camera_positions_.size() > kIncrementalLifetimeFrames + 1) {
+    recent_camera_positions_.pop_front();
+  }
   Ogre::Viewport * viewport = camera->getViewport();
   const unsigned int viewport_width = viewport ? viewport->getActualWidth() : 0;
   const unsigned int viewport_height = viewport ? viewport->getActualHeight() : 0;
@@ -1938,9 +1947,39 @@ void SplatRenderer::sortIndexBuffer()
       widened[0][column] /= kIncrementalMargin;
       widened[1][column] /= kIncrementalMargin;
     }
-    const Ogre::Matrix4 combo = widened * view_matrix;
-    // Left, right, top, bottom in Ogre's FrustumPlane order.
-    const int sides[4][3] = {{2, 0, 1}, {3, 0, -1}, {4, 1, -1}, {5, 1, 1}};
+    // Widening turns about the camera, which covers it turning but not it
+    // moving: zooming out backs the camera away, and splats near it that were
+    // outside the old frustum, or behind it, come into view before the next
+    // order is complete, as gaps at the edges. So the frustum's apex (and its
+    // near plane) is also pulled back along the view, by as much as the camera
+    // moving as it has in the last frames would need over an order's life:
+    // the distance it backs away, plus its sideways movement over the
+    // widened half angle. A still camera pulls nothing back.
+    Ogre::Matrix4 culled_view = view_matrix;
+    if (perspective && recent_camera_positions_.size() > 1) {
+      const Ogre::Vector3 moved =
+        (camera_position - recent_camera_positions_.front()) *
+        (static_cast<Ogre::Real>(kIncrementalLifetimeFrames) /
+        static_cast<Ogre::Real>(recent_camera_positions_.size() - 1));
+      const Ogre::Quaternion orientation = camera->getDerivedOrientation();
+      const Ogre::Real tan_y =
+        std::tan(camera->getFOVy().valueRadians() * 0.5f) * kIncrementalMargin;
+      const Ogre::Real tan_x = tan_y * camera->getAspectRatio();
+      const Ogre::Real back = std::max<Ogre::Real>(0.0f, -moved.dotProduct(camera_direction));
+      const Ogre::Real sideways = std::max(
+        std::abs(moved.dotProduct(orientation.xAxis())) / tan_x,
+        std::abs(moved.dotProduct(orientation.yAxis())) / tan_y);
+      const Ogre::Real pull = kIncrementalMotionSafety * (back + sideways);
+      if (pull > 0.0f) {
+        Ogre::Matrix4 pulled_back = Ogre::Matrix4::IDENTITY;
+        pulled_back.setTrans(Ogre::Vector3(0.0f, 0.0f, -pull));
+        culled_view = pulled_back * view_matrix;
+      }
+    }
+    const Ogre::Matrix4 combo = widened * culled_view;
+    // Near, left, right, top, bottom in Ogre's FrustumPlane order; the far
+    // plane stays the camera's.
+    const int sides[5][3] = {{0, 2, 1}, {2, 0, 1}, {3, 0, -1}, {4, 1, -1}, {5, 1, 1}};
     for (const auto & side : sides) {
       Ogre::Vector3 normal(
         combo[3][0] + side[2] * combo[side[1]][0], combo[3][1] + side[2] * combo[side[1]][1],

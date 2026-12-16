@@ -331,6 +331,9 @@ private:
 
   Ogre::Vector3 last_camera_position_ = Ogre::Vector3::ZERO;
   Ogre::Vector3 last_camera_direction_ = Ogre::Vector3::ZERO;
+  // The camera's position in the last frames, newest last, for how far it
+  // moves while an incremental order is drawn from.
+  std::deque<Ogre::Vector3> recent_camera_positions_;
   unsigned int last_viewport_width_ = 0;
   unsigned int last_viewport_height_ = 0;
   float last_sigma_radius_ = -1.0f;
