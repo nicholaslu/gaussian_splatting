@@ -940,9 +940,10 @@ RViz spins its node on its main thread
 callback takes frame time: deserialising a raw message of tens of megabytes,
 or decoding a compressed one (about 12 ms for 25 MB raw on the Mac). Across
 the link, compressed messages arrive one at a time, and most revisions cost
-one missed frame. Giving the subscription its own callback group, spun on a
-thread of the display's, would leave the main thread only the 8 ms median of
-applying a revision.
+one missed frame. The chunk display therefore gives the subscription its own
+callback group, spun on a receive thread of the display's, which leaves the
+main thread only applying a revision (see
+[Receiving off the main thread](#receiving-off-the-main-thread)).
 
 ### Still to measure
 

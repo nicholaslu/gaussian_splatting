@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -7,11 +8,15 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "gaussian_splatting_msgs/msg/gaussian_splats_chunks.hpp"
 #include "gaussian_splatting_rviz_plugins/chunk_assembler.hpp"
 #include "gaussian_splatting_transport/subscriber.hpp"
+#include "rclcpp/callback_group.hpp"
 #include "rclcpp/client.hpp"
+#include "rclcpp/executors/single_threaded_executor.hpp"
+#include "rclcpp/node.hpp"
 #include "rviz_common/ros_topic_display.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
@@ -60,6 +65,9 @@ private:
 
   void subscribe();
   void unsubscribe();
+  // The receive thread spins the subscription's callback group.
+  void startReceiving(const rclcpp::Node::SharedPtr & node);
+  void stopReceiving();
   // Drops the map and everything held towards the next revision.
   void clearMap();
   void applyRevision(const ChunkAssembler::Revision & revision);
@@ -73,6 +81,10 @@ private:
 
   std::shared_ptr<gaussian_splatting_transport::Subscriber<Chunks>> subscriber_;
   rclcpp::Client<Trigger>::SharedPtr snapshot_client_;
+  rclcpp::CallbackGroup::SharedPtr receive_group_;
+  std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> receive_executor_;
+  std::thread receive_thread_;
+  std::atomic<bool> receiving_{false};
   // Held while the display lives, for the snapshot response's callback to
   // check before it touches the display.
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -109,8 +121,9 @@ private:
     double apply_ms = 0.0;     // applying it to the renderer
     double drawn_ms = -1.0;    // stamp to drawn; -1 if superseded first
     // The longest frame interval from the revision recorded before this one
-    // to this one being drawn: where decoding and applying it show up as a
-    // hitch, since both run on RViz's main thread between frames.
+    // to this one being drawn: where applying it shows up as a hitch, since
+    // that runs on RViz's main thread between frames (taking and decoding
+    // messages runs on the receive thread).
     double max_frame_ms = 0.0;
     Clock::time_point at;
   };

@@ -170,8 +170,15 @@ void GaussianSplattingChunkDisplay::subscribe()
     rclcpp::Node::SharedPtr node = rviz_ros_node_.lock()->get_raw_node();
     const std::string topic = topic_property_->getTopicStd();
     const std::string base = baseTopicFromTopic(topic);
-    // The transport's callback runs in RViz's executor; the queued signal
-    // processes the message on the main thread, as the other displays do.
+    // The subscription has a callback group of its own, spun on the display's
+    // receive thread, so taking a message (deserialising it, and decoding it
+    // when compressed) costs the main thread no frame time. The queued signal
+    // then processes the message on the main thread, as the other displays do.
+    // The snapshot client stays in RViz's executor.
+    receive_group_ = node->create_callback_group(
+      rclcpp::CallbackGroupType::MutuallyExclusive, false);
+    rclcpp::SubscriptionOptions options;
+    options.callback_group = receive_group_;
     subscriber_ = std::make_shared<gaussian_splatting_transport::Subscriber<Chunks>>(
       node, base,
       [this](const Chunks::ConstSharedPtr & message) {
@@ -179,9 +186,10 @@ void GaussianSplattingChunkDisplay::subscribe()
           Q_EMIT typeErasedMessageTaken(std::static_pointer_cast<const void>(message));
         }
       },
-      nullptr, transportFromTopic(topic), qos_profile);
+      nullptr, transportFromTopic(topic), qos_profile, options);
     snapshot_service_ = base + "/request_snapshot";
     snapshot_client_ = node->create_client<Trigger>(snapshot_service_);
+    startReceiving(node);
     subscribed_at_ = Clock::now();
     first_map_s_.reset();
     setStatus(StatusProperty::Ok, "Topic", "OK");
@@ -197,9 +205,45 @@ void GaussianSplattingChunkDisplay::subscribe()
   }
 }
 
+void GaussianSplattingChunkDisplay::startReceiving(const rclcpp::Node::SharedPtr & node)
+{
+  receive_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+  receive_executor_->add_callback_group(receive_group_, node->get_node_base_interface());
+  receiving_ = true;
+  receive_thread_ = std::thread(
+    [this, executor = receive_executor_] {
+      try {
+        while (receiving_.load() && rclcpp::ok()) {
+          executor->spin_once(std::chrono::milliseconds(100));
+        }
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR(
+          rclcpp::get_logger("gaussian_splatting_rviz_plugins"),
+          "Chunk display: receiving stopped: %s", e.what());
+      }
+    });
+}
+
+void GaussianSplattingChunkDisplay::stopReceiving()
+{
+  // Joined before the subscription goes, so no callback runs after it. A
+  // message already queued for the main thread is dropped with the display,
+  // or processed against the cleared map, as before.
+  receiving_ = false;
+  if (receive_executor_) {
+    receive_executor_->cancel();
+  }
+  if (receive_thread_.joinable()) {
+    receive_thread_.join();
+  }
+  receive_executor_.reset();
+}
+
 void GaussianSplattingChunkDisplay::unsubscribe()
 {
+  stopReceiving();
   subscriber_.reset();
+  receive_group_.reset();
   snapshot_client_.reset();
   needed_since_.reset();
   last_request_.reset();
