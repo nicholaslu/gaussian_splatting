@@ -403,9 +403,16 @@ void GaussianSplattingChunkDisplay::requestSnapshotIfNeeded(Clock::time_point no
   setStatus(
     StatusProperty::Warn, "Snapshot",
     QString("Needs a snapshot (%1); asked for one on %2").arg(why).arg(service));
+  // A request left unanswered would stay in the client for as long as the
+  // client lives; it is asked again below, so drop it.
+  snapshot_client_->prune_pending_requests();
   snapshot_client_->async_send_request(
     std::make_shared<Trigger::Request>(),
-    [this, service](rclcpp::Client<Trigger>::SharedFuture future) {
+    [this, alive = std::weak_ptr<bool>(alive_), service](
+      rclcpp::Client<Trigger>::SharedFuture future) {
+      if (alive.expired()) {
+        return;
+      }
       const auto response = future.get();
       if (response && !response->success) {
         setStatus(

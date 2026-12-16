@@ -52,11 +52,16 @@ namespace gaussian_splatting_rviz_plugins
 
 // The transport a topic names and the base topic it is on: "/splats/compressed"
 // is "/splats" through "compressed"; any other topic is itself through "raw".
-// As RViz's getPointCloud2TransportFromTopic, by a known list of names.
+// As RViz's getPointCloud2TransportFromTopic, by a known list of names. A
+// topic that is only "compressed" or "/compressed" has no base topic, so it is
+// itself, through "raw".
 inline std::string transportFromTopic(const std::string & topic)
 {
-  const std::string last = topic.substr(topic.find_last_of('/') + 1);
-  return last == "compressed" ? last : "raw";
+  const auto slash = topic.find_last_of('/');
+  if (slash == std::string::npos || slash == 0) {
+    return "raw";
+  }
+  return topic.compare(slash + 1, std::string::npos, "compressed") == 0 ? "compressed" : "raw";
 }
 
 inline std::string baseTopicFromTopic(const std::string & topic)

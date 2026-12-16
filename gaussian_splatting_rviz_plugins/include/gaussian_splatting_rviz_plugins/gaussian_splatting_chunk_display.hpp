@@ -73,6 +73,9 @@ private:
 
   std::shared_ptr<gaussian_splatting_transport::Subscriber<Chunks>> subscriber_;
   rclcpp::Client<Trigger>::SharedPtr snapshot_client_;
+  // Held while the display lives, for the snapshot response's callback to
+  // check before it touches the display.
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::string snapshot_service_;
   // When a snapshot was first found needed, and when one was last asked for.
   std::optional<Clock::time_point> needed_since_;

@@ -1,8 +1,10 @@
 # Compressing Gaussian splats for the network
 
 Status: the message and both formats are fixed and implemented, in
-`gaussian_splatting_msgs` and `gaussian_splatting_codec` (2026-12-03). The
-transport plugin that carries them is not written yet. The comparison below
+`gaussian_splatting_msgs` and `gaussian_splatting_codec` (2026-12-03), and
+`gaussian_splatting_transport` carries them as its `compressed` transport (see
+[The transport as built](chunked_splat_streaming.md#the-transport-as-built)).
+The comparison below
 was measured on 2026-12-01 and 2026-12-02 with Python prototypes; see
 [The C++ codec](#the-c-codec) for the implementation.
 
