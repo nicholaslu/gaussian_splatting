@@ -99,6 +99,11 @@ public:
   // the visible count, which arrives frames late.
   virtual bool drawsEveryInstance() const {return false;}
 
+  // The view the order drawn from was built for, whose frustum planes it was
+  // culled with, or null if there is no complete order or the backend does
+  // not say.
+  virtual const ViewParameters * drawnView() const {return nullptr;}
+
   virtual bool profiling() const = 0;
   virtual StageTimes lastStageTimes() const = 0;
 

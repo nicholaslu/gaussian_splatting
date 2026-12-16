@@ -675,6 +675,7 @@ void MetalViewPreparationCore::completeBuild(id<MTLComputeCommandEncoder> encode
   current_ = building_;
   building_ = -1;
   build_step_ = 0;
+  drawn_view_ = build_view_;
 }
 
 void MetalViewPreparationCore::primeSortInput(std::uint32_t visible)

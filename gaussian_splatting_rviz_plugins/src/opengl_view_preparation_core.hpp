@@ -153,6 +153,9 @@ public:
   // until one has. Polled at each encode without waiting.
   std::int64_t lastVisibleCount() const {return last_visible_;}
 
+  // The view the order drawn from was built for; null without one.
+  const ViewParameters * drawnView() const {return current_ >= 0 ? &drawn_view_ : nullptr;}
+
   // The splats prepared, and how many the buffers hold.
   std::uint32_t count() const {return count_;}
   std::uint32_t capacity() const {return capacity_;}
@@ -279,6 +282,10 @@ private:
   GLuint projection_parameters_ = 0u;
 
   std::array<Order, 2> orders_{};
+  // The view the order under way is built for, and the one the order drawn
+  // from was.
+  ViewParameters build_view_{};
+  ViewParameters drawn_view_{};
   int current_ = -1;
   int building_ = -1;
   int build_step_ = 0;

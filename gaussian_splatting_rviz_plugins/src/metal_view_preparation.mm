@@ -213,6 +213,11 @@ public:
            encodeInFrame(parameters, projection, instances, draw, incremental);
   }
 
+  const ViewParameters * drawnView() const override
+  {
+    return core_ ? core_->drawnView() : nullptr;
+  }
+
   std::int64_t lastVisibleCount() const override
   {
     return report_->visible.load();

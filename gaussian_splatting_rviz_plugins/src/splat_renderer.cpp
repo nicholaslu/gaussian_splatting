@@ -1806,6 +1806,36 @@ void radixSortByHighWord(
 
 }  // namespace
 
+namespace
+{
+
+// Whether everything `camera` sees lies inside the frustum `view` was culled
+// with: each corner of the camera's frustum on the inner side of each plane.
+// An infinite far plane is not tested, and an infinite far distance is
+// cornered at Ogre's 100 km, which only a turned view can leave.
+bool viewInsideCulledFrustum(const Ogre::Camera & camera, const ViewParameters & view)
+{
+  const auto & corners = camera.getWorldSpaceCorners();
+  for (int plane = 0; plane < 6; ++plane) {
+    if (plane == kFrustumPlaneFar && view.far_clip == 0.0f) {
+      continue;
+    }
+    const float * p = &view.frustum_planes[plane * 4];
+    for (int corner = 0; corner < 8; ++corner) {
+      const double distance =
+        static_cast<double>(p[0]) * corners[corner].x +
+        static_cast<double>(p[1]) * corners[corner].y +
+        static_cast<double>(p[2]) * corners[corner].z + static_cast<double>(p[3]);
+      if (distance < 0.0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 void SplatRenderer::sortIndexBuffer()
 {
   // GPU preparation holds its own copy of the splats; only the CPU path reads
@@ -1867,7 +1897,7 @@ void SplatRenderer::sortIndexBuffer()
   // complete order reprojected, while the next is built a step at a time.
   // The first frame it stands still, the order it was left with is replaced
   // by an exact one.
-  const bool incremental = camera_changed && !settings_changed && using_gpu_preparation_ &&
+  const bool moving = camera_changed && !settings_changed && using_gpu_preparation_ &&
     gpu_view_preparation_ && incremental_property_->getBool();
   if (!settings_changed && !camera_changed &&
     (order_exact_ || !using_gpu_preparation_ || !gpu_view_preparation_))
@@ -1934,7 +1964,7 @@ void SplatRenderer::sortIndexBuffer()
     target[2] = static_cast<float>(frustum_planes[plane].normal.z);
     target[3] = static_cast<float>(frustum_planes[plane].d);
   }
-  if (incremental) {
+  if (moving) {
     // An incremental order is drawn from for frames after the camera it was
     // culled for has moved on, so it is culled against a frustum a little
     // wider than the view, and splats the camera turns towards are already
@@ -2018,11 +2048,25 @@ void SplatRenderer::sortIndexBuffer()
   parameters.flags =
     (culling_enabled ? kViewCulling : 0u) | (perspective ? kViewPerspective : 0u);
 
+  // An incremental frame draws the last complete order, which was culled for
+  // an earlier camera. However wide that frustum was made, a sudden move (a
+  // notch of the wheel) or the first frame after standing still (whose order
+  // was culled exactly) can leave it, and splats it culled would be missing
+  // from the edges. Then this frame is prepared whole, for the widened
+  // frustum, so that the frames after it can be incremental again.
+  bool incremental = moving;
+  if (moving && culling_enabled) {
+    const ViewParameters * drawn = gpu_view_preparation_->drawnView();
+    incremental = !drawn || (drawn->flags & kViewCulling) == 0u ||
+      viewInsideCulledFrustum(*camera, *drawn);
+  }
+
   if (gpu_view_preparation_) {
     const auto colour_parts =
       static_cast<std::uint32_t>(std::max(0, colour_refresh_property_->getOptionInt()));
     if (gpu_view_preparation_->encode(parameters, projection, incremental, colour_parts)) {
-      order_exact_ = !incremental;
+      // An order culled wider than the view is replaced once the camera stops.
+      order_exact_ = !moving;
       if (!using_gpu_preparation_) {
         RCLCPP_INFO(
           rclcpp::get_logger("gaussian_splatting_rviz_plugins"),

@@ -73,6 +73,9 @@ public:
   bool surfels() const {return surfels_;}
   void clear();
 
+  // The view the order drawn from was built for; null without one.
+  const ViewParameters * drawnView() const {return current_ >= 0 ? &drawn_view_ : nullptr;}
+
   // The calls below that write scene data take `last_user`, the most recent
   // command buffer that read it: if that is already on the GPU the write
   // waits for it rather than racing it. Each drops both orders, since their
@@ -258,8 +261,10 @@ private:
   int current_ = -1;
   int building_ = -1;
   int build_step_ = 0;
-  // The view the order under way is built for.
+  // The view the order under way is built for, and the one the order drawn
+  // from was.
   ViewParameters build_view_{};
+  ViewParameters drawn_view_{};
   std::string error_;
 };
 

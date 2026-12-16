@@ -217,6 +217,11 @@ public:
     return true;
   }
 
+  const ViewParameters * drawnView() const override
+  {
+    return core_ ? core_->drawnView() : nullptr;
+  }
+
   std::int64_t lastVisibleCount() const override
   {
     return core_ ? core_->lastVisibleCount() : -1;

@@ -717,6 +717,7 @@ bool OpenGlViewPreparationCore::prepare(
     build_step_ = 0;
     work.cull = true;
     updateBuffer(view_parameters_, &parameters, sizeof(parameters));
+    build_view_ = parameters;
   }
   // Five steps of comparable cost on the full Garden scene: culling and
   // compaction, each half of the colour, and each half of the sort.
@@ -859,6 +860,7 @@ bool OpenGlViewPreparationCore::prepare(
     current_ = building_;
     building_ = -1;
     build_step_ = 0;
+    drawn_view_ = build_view_;
   }
   mark(3);
 
