@@ -79,6 +79,21 @@ scored against; shrunk back it goes from 22.91 to 26.01 dB (25.89 when rendered
 at the training resolution). By eye the unfiltered picture is darker and
 crisper, the filtered one has the training images' brightness and softness.
 
+The other direction matters as much in RViz, where a window is often smaller
+than the photographs a model was trained on. The same scenes trained on the
+full-size photographs, in the classic mode, scale counted from the full size:
+
+| Model | Scale | As before | With the property |
+|---|---|---|---|
+| Garden | 1/8 | 17.61 | 25.87 |
+| | 1/4 | 19.72 | 27.15 |
+| | 1/2 | 23.38 | 27.57 |
+| | 1 | 26.72 | 26.72 |
+| MatrixCity block | 1/8 | 20.35 | 24.94 |
+| | 1/4 | 22.48 | 25.71 |
+| | 1/2 | 25.22 | 26.58 |
+| | 1 | 26.57 | 26.57 |
+
 ### What rendering can and cannot give back
 
 Shrinking the render back to the training resolution leaves only the error of
@@ -92,7 +107,9 @@ quarter-size photograph scores 27.03 dB at scale 2 and 24.23 at 4 on Garden
 (31.98 and 29.88 on MatrixCity), which bounds what a picture without added
 detail can reach. The filtered render has the training images' sharpness and no
 more: it looks soft beside a photograph. Only training on larger images helps
-there.
+there: at the full size, the Garden model trained on full-size photographs
+scores 26.72 dB, the one trained on quarter-size ones 23.77 with the property
+and 17.28 without.
 
 ### Other approaches tried
 
