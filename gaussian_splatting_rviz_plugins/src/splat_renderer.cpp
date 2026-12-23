@@ -53,6 +53,11 @@
 #include "rviz_common/properties/float_property.hpp"
 #include "rviz_common/view_manager.hpp"
 #include "rviz_rendering/render_window.hpp"
+// Not in upstream RViz: a window that shows colors brighter than white.
+#if __has_include(<rviz_rendering/extended_dynamic_range.hpp>)
+#include <rviz_rendering/extended_dynamic_range.hpp>
+#define GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
+#endif
 
 namespace gaussian_splatting_rviz_plugins
 {
@@ -704,6 +709,35 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
   static_refresh_property_->setMin(0.0f);
   static_refresh_property_->setMax(10.0f);
 
+  exposure_property_ = new rviz_common::properties::FloatProperty(
+    "Exposure", 0.0f,
+    "Brightness of HDR splats (color_encoding PQ, HLG or linear), in stops: +1 "
+    "doubles the light, -1 halves it. At 0 the message's reference white is shown "
+    "as the window's white. Lower it to see into highlights, raise it to see into "
+    "shadows. sRGB splats are not affected.",
+    display_);
+  exposure_property_->setMin(-16.0f);
+  exposure_property_->setMax(16.0f);
+
+  tone_mapping_property_ = new rviz_common::properties::EnumProperty(
+    "Tone Mapping", "Shoulder",
+    "What happens to HDR splats brighter than the window can show. Shoulder "
+    "leaves light below 80% of the window's maximum alone and rolls off what is "
+    "above it, keeping hue; Clip cuts each channel off at the maximum. sRGB "
+    "splats are not affected.",
+    display_);
+  tone_mapping_property_->addOption("Shoulder", 1);
+  tone_mapping_property_->addOption("Clip", 0);
+
+#ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
+  hdr_output_property_ = new rviz_common::properties::BoolProperty(
+    "HDR Output", true,
+    "Show HDR splats brighter than white where the screen can, by switching the "
+    "window to extended dynamic range while they are displayed. How much brighter "
+    "depends on the screen and falls as its brightness is turned up. Without it, "
+    "or on a screen that cannot, they are tone mapped to white.",
+    display_);
+#endif
 }
 
 SplatRenderer::~SplatRenderer()
@@ -711,6 +745,7 @@ SplatRenderer::~SplatRenderer()
   if (Ogre::Root * root = Ogre::Root::getSingletonPtr()) {
     root->removeFrameListener(this);
   }
+  setExtendedRangeTarget(nullptr);
   destroyRenderTarget();
 
   if (depth_scheme_resolver_) {
@@ -823,9 +858,100 @@ void SplatRenderer::warnGpu(const char * what)
     "GPU view preparation %s: %s; using CPU fallback", what, error.c_str());
 }
 
+void SplatRenderer::setExtendedRangeTarget(Ogre::RenderTarget * target)
+{
+#ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
+  if (target == extended_range_target_) {
+    return;
+  }
+  if (extended_range_target_) {
+    rviz_rendering::releaseExtendedDynamicRange(extended_range_target_, this);
+    extended_range_target_ = nullptr;
+  }
+  if (target && rviz_rendering::requestExtendedDynamicRange(target, this)) {
+    extended_range_target_ = target;
+  }
+#else
+  (void)target;
+#endif
+}
+
+void SplatRenderer::applyColorConversion()
+{
+  // Read every frame: the window switches some frames after it is asked to,
+  // and its headroom follows the screen's brightness.
+  headroom_ = 0.0f;
+#ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
+  if (main_target_) {
+    const auto range = rviz_rendering::getExtendedDynamicRange(main_target_);
+    const bool wanted = shown_ && renderable_ && hdr_output_property_->getBool() &&
+      color_encoding_ != kColorEncodingSrgb && color_encoding_ <= kColorEncodingHlg &&
+      range.supported && range.potential_headroom > 1.0f;
+    setExtendedRangeTarget(wanted ? main_target_ : nullptr);
+    if (range.active && wanted) {
+      headroom_ = std::max(1.0f, range.headroom);
+    }
+  }
+#endif
+
+  const ColorConversion c = makeColorConversion(
+    color_encoding_, color_primaries_, reference_white_nits_, exposure_property_->getFloat(),
+    tone_mapping_property_->getOptionInt() == 1, headroom_);
+  for (const Ogre::MaterialPtr & material : {composite_material_, composite_upscaled_material_}) {
+    if (!material || !material->isLoaded()) {
+      continue;
+    }
+    const Ogre::GpuProgramParametersSharedPtr params =
+      material->getTechnique(0)->getPass(0)->getFragmentProgramParameters();
+    const auto row = [&](const char * name, const float (& v)[4]) {
+        params->setNamedConstant(name, Ogre::Vector4(v[0], v[1], v[2], v[3]));
+      };
+    row("to_bt709_r", c.to_bt709_r);
+    row("to_bt709_g", c.to_bt709_g);
+    row("to_bt709_b", c.to_bt709_b);
+    row("luminance", c.luminance);
+    params->setNamedConstant("convert", c.convert);
+    params->setNamedConstant("encoding", c.encoding);
+    params->setNamedConstant("nits_scale", c.nits_scale);
+    params->setNamedConstant("exposure", c.exposure);
+    params->setNamedConstant("ceiling", c.ceiling);
+    params->setNamedConstant("shoulder", c.shoulder);
+    params->setNamedConstant("extended", c.extended);
+  }
+}
+
+void SplatRenderer::updateColorStatus()
+{
+  if (!renderable_ || (color_encoding_ == kColorEncodingSrgb &&
+    color_primaries_ == kColorPrimariesBt709))
+  {
+    deleteStatus("Color");
+    return;
+  }
+  static const char * const encodings[] = {"sRGB", "linear", "PQ", "HLG"};
+  static const char * const primaries[] = {"BT.709", "P3-D65", "BT.2020"};
+  if (color_encoding_ > kColorEncodingHlg || color_primaries_ > kColorPrimariesBt2020) {
+    setStatus(
+      rviz_common::properties::StatusProperty::Warn, "Color",
+      QString("Unknown color_encoding %1 or color_primaries %2; the unknown one is taken "
+      "as sRGB or BT.709.").arg(color_encoding_).arg(color_primaries_));
+    return;
+  }
+  QString text = QString("%1 with %2 primaries")
+    .arg(encodings[color_encoding_]).arg(primaries[color_primaries_]);
+  if (color_encoding_ != kColorEncodingSrgb) {
+    text += QString(", reference white %1 nit; ").arg(reference_white_nits_);
+    text += headroom_ > 0.0f ?
+      QString("shown up to %1x white").arg(headroom_, 0, 'f', 2) :
+      QString("tone mapped to SDR");
+  }
+  setStatus(rviz_common::properties::StatusProperty::Ok, "Color", text);
+}
+
 void SplatRenderer::update()
 {
   updateRenderTarget();
+  updateColorStatus();
   if (splat_texture_) {
     setStatus(
       rviz_common::properties::StatusProperty::Ok, "Offscreen",
@@ -945,28 +1071,6 @@ bool SplatRenderer::validate(const GaussianSplats & msg, std::size_t & count)
       rviz_common::properties::StatusProperty::Error, "Message",
       "TYPE_2DGS has no antialiased mode; it must use RASTERIZE_MODE_CLASSIC.");
     return false;
-  }
-
-  // Colors are blended in their encoding, as in training, so other encodings
-  // and primaries still draw; what is missing is the conversion of the blended
-  // image to the display, so their brightness and saturation are off.
-  if (msg.color_encoding != GaussianSplats::COLOR_ENCODING_SRGB ||
-    msg.color_primaries != GaussianSplats::COLOR_PRIMARIES_BT709)
-  {
-    static const char * const encodings[] = {"sRGB", "linear", "PQ", "HLG"};
-    static const char * const primaries[] = {"BT.709", "P3-D65", "BT.2020"};
-    const auto name = [](const char * const * names, std::size_t size, unsigned value) {
-        return value < size ? QString(names[value]) : QString("unknown (%1)").arg(value);
-      };
-    setStatus(
-      rviz_common::properties::StatusProperty::Warn, "Color",
-      QString(
-        "%1 encoding with %2 primaries is shown as sRGB with BT.709 primaries, without "
-        "conversion; this display does not convert colors yet.")
-      .arg(name(encodings, 4, msg.color_encoding))
-      .arg(name(primaries, 3, msg.color_primaries)));
-  } else {
-    deleteStatus("Color");
   }
 
   if (msg.means.size() % 3 != 0) {
@@ -1379,6 +1483,9 @@ bool SplatRenderer::replaceChunk(ChunkId id, const GaussianSplats & msg)
   eps2d_ = msg.eps2d;
   antialiased_ =
     msg.rasterize_mode == GaussianSplats::RASTERIZE_MODE_ANTIALIASED ? 1.0f : 0.0f;
+  color_encoding_ = msg.color_encoding;
+  color_primaries_ = msg.color_primaries;
+  reference_white_nits_ = msg.reference_white_nits;
   applyShaderParams();
 
   const auto upload_start = std::chrono::steady_clock::now();
@@ -2290,6 +2397,7 @@ bool SplatRenderer::frameStarted(const Ogre::FrameEvent &)
       setSplatsVisible(shown);
     }
   }
+  applyColorConversion();
   if (!shown) {
     if (splat_texture_) {
       splat_texture_->getBuffer()->getRenderTarget()->setActive(false);
@@ -2515,13 +2623,17 @@ void SplatRenderer::updateRenderTarget()
     deleteStatus("Antialiasing");
   }
 #endif
-  const bool half = precision_property_->getOptionInt() != 1;
-  // MetalFX only where there is something to enlarge.
+  // Colors are converted after blending, so splats that need it have to be
+  // blended in a target of their own, and 8 bits are too few for PQ and HLG.
+  const bool convert = needsColorConversion(color_encoding_, color_primaries_);
+  const bool half = precision_property_->getOptionInt() != 1 || convert;
+  // MetalFX only where there is something to enlarge. It is set up for encoded
+  // colors in [0, 1], which linear ones are not.
   const bool upscale = upscaling_property_->getOptionInt() == 1 && scale < 1.0f &&
-    usesMetalRenderSystem();
+    usesMetalRenderSystem() && color_encoding_ != kColorEncodingLinear;
   Ogre::Viewport * main_viewport = mainViewport();
 
-  if (!offscreen_property_->getBool() || !main_viewport) {
+  if (!(offscreen_property_->getBool() || convert) || !main_viewport) {
     if (splat_texture_) {
       destroyRenderTarget();
     }

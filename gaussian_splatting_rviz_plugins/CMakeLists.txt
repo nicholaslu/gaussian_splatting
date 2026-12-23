@@ -283,6 +283,12 @@ if(BUILD_TESTING)
   target_compile_features(test_chunk_layout PRIVATE cxx_std_17)
   add_test(NAME test_chunk_layout COMMAND test_chunk_layout)
 
+  # The color conversion's CPU reference, against values from the standards.
+  add_executable(test_color_conversion test/test_color_conversion.cpp)
+  target_include_directories(test_color_conversion PRIVATE include)
+  target_compile_features(test_color_conversion PRIVATE cxx_std_17)
+  add_test(NAME test_color_conversion COMMAND test_color_conversion)
+
   # The chunk display's assembly of revisions, against the cases
   # tools/test_splat_chunks.py checks the Python reference with.
   if(GSPLAT_TRANSPORT)
@@ -307,8 +313,19 @@ if(BUILD_TESTING)
     add_test(NAME verify_gpu_preparation
       COMMAND verify_gpu_preparation --quick
         "${CMAKE_CURRENT_SOURCE_DIR}/ogre_media/materials/programs/Metal/gsplat_prepare.metal")
+    # The composite shader's color conversion, against the CPU reference.
+    add_executable(verify_metal_composite test/verify_metal_composite.mm)
+    set_source_files_properties(test/verify_metal_composite.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_include_directories(verify_metal_composite PRIVATE include)
+    target_compile_features(verify_metal_composite PRIVATE cxx_std_17)
+    target_link_libraries(verify_metal_composite "-framework Metal" "-framework Foundation")
+    add_test(NAME verify_metal_composite
+      COMMAND verify_metal_composite
+        "${CMAKE_CURRENT_SOURCE_DIR}/ogre_media/materials/programs/Metal/gsplat_composite.metal")
     # A machine with no Metal device skips rather than fails.
-    set_tests_properties(verify_gpu_preparation PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(verify_gpu_preparation verify_metal_composite
+      PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 
   if(GSPLAT_OPENGL_PREPARATION)
@@ -328,8 +345,18 @@ if(BUILD_TESTING)
       add_test(NAME verify_gl_preparation
         COMMAND verify_gl_preparation --quick
           "${CMAKE_CURRENT_SOURCE_DIR}/ogre_media/materials/programs/GLSL430/gsplat_prepare.comp")
+      # The composite shader's color conversion, against the CPU reference.
+      add_executable(verify_gl_composite test/verify_gl_composite.cpp)
+      target_include_directories(verify_gl_composite PRIVATE include)
+      target_compile_features(verify_gl_composite PRIVATE cxx_std_17)
+      target_link_libraries(verify_gl_composite
+        GLEW::GLEW OpenGL::EGL OpenGL::OpenGL ${CMAKE_DL_LIBS})
+      add_test(NAME verify_gl_composite
+        COMMAND verify_gl_composite
+          "${CMAKE_CURRENT_SOURCE_DIR}/ogre_media/materials/programs/GLSL")
       # A machine with no OpenGL 4.3 context through EGL skips rather than fails.
-      set_tests_properties(verify_gl_preparation PROPERTIES SKIP_RETURN_CODE 77)
+      set_tests_properties(verify_gl_preparation verify_gl_composite
+        PROPERTIES SKIP_RETURN_CODE 77)
     else()
       message(STATUS "EGL or GLEW not found; not building verify_gl_preparation")
     endif()

@@ -23,6 +23,7 @@
 
 #include "gaussian_splatting_msgs/msg/gaussian_splats.hpp"
 #include "gaussian_splatting_rviz_plugins/chunk_layout.hpp"
+#include "gaussian_splatting_rviz_plugins/color_conversion.hpp"
 #include "gaussian_splatting_rviz_plugins/splat_view.hpp"
 #include "rviz_common/properties/status_property.hpp"
 
@@ -181,6 +182,11 @@ private:
   // square of the scale factor in fragments.
   Ogre::Viewport * mainViewport() const;
   void updateRenderTarget();
+  // Gives the composite the conversion of the map's colors to the window, and
+  // asks the window for extended range while the map can use it.
+  void applyColorConversion();
+  void setExtendedRangeTarget(Ogre::RenderTarget * target);
+  void updateColorStatus();
   void destroyRenderTarget();
   void setSplatsVisible(bool visible);
   // Decides whether this frame redraws the offscreen splat image or reuses the
@@ -217,6 +223,10 @@ private:
   rviz_common::properties::EnumProperty * precision_property_ = nullptr;
   rviz_common::properties::EnumProperty * upscaling_property_ = nullptr;
   rviz_common::properties::FloatProperty * static_refresh_property_ = nullptr;
+  rviz_common::properties::FloatProperty * exposure_property_ = nullptr;
+  rviz_common::properties::EnumProperty * tone_mapping_property_ = nullptr;
+  // Only where RViz can give the window extended range.
+  rviz_common::properties::BoolProperty * hdr_output_property_ = nullptr;
 
   Ogre::SceneNode * splat_node_ = nullptr;
   std::unique_ptr<GaussianSplatRenderable> renderable_;
@@ -327,6 +337,13 @@ private:
 
   // Rasterisation convention carried by the most recent chunk.
   float eps2d_ = 0.3f;
+  std::uint8_t color_encoding_ = kColorEncodingSrgb;
+  std::uint8_t color_primaries_ = kColorPrimariesBt709;
+  float reference_white_nits_ = 203.0f;
+  // The window asked for extended range, and what it shows now: its brightest
+  // linear value over SDR white, or 0 without extended range.
+  Ogre::RenderTarget * extended_range_target_ = nullptr;
+  float headroom_ = 0.0f;
   float antialiased_ = 0.0f;
 
   Ogre::Vector3 last_camera_position_ = Ogre::Vector3::ZERO;

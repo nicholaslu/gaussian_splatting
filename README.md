@@ -150,9 +150,11 @@ so that data from antialiased training (Mip-Splatting) is drawn as it was
 fitted. `color_encoding`, `reference_white_nits` and `color_primaries` say
 what the colours mean: the sRGB curve (the default), linear light, PQ or HLG,
 with BT.709, P3-D65 or BT.2020 primaries. The splats are blended in that
-encoding, as in training. The display does not convert other encodings or
-primaries yet: it draws them as sRGB with BT.709 primaries and says so in a
-`Color` warning. See
+encoding, as in training, and the display converts the blended image to the
+window: `Exposure` and `Tone Mapping` say how HDR splats fit into it. That needs
+the offscreen target at half float, which such splats always use. Where RViz can
+give its window extended range (not upstream), `HDR Output` shows them brighter
+than white. See
 [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg) for the
 exact layout.
 
