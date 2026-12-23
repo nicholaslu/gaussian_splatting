@@ -86,6 +86,15 @@ int main()
     std::fprintf(stderr, "shoulder: %g at 1.0 and %g at 1.5\n", at_1, at_2);
     ++failures;
   }
+  // Bright warm light goes towards white without losing its order: not the
+  // orange that keeping (1.0, 0.6, 0.34) gives, nor plain white.
+  const Pixel warm = convertColor(shoulder, {3.2f, 1.92f, 1.09f, 1.0f});
+  if (!(warm[0] > warm[1] && warm[1] > warm[2] && warm[2] > linearToSrgb(0.6f) &&
+    warm[2] < linearToSrgb(0.9f)))
+  {
+    std::fprintf(stderr, "warm highlight: (%g, %g, %g)\n", warm[0], warm[1], warm[2]);
+    ++failures;
+  }
   expectNear("below the shoulder", convertColor(shoulder, grey(0.5f)),
     grey(linearToSrgb(0.5f)), 1e-6f);
   expectNear("headroom", convertColor(

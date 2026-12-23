@@ -727,8 +727,8 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     "Tone Mapping", "Shoulder",
     "What happens to HDR splats brighter than the window can show. Shoulder "
     "leaves light below 80% of the window's maximum alone and rolls off what is "
-    "above it, keeping hue; Clip cuts each channel off at the maximum. sRGB "
-    "splats are not affected.",
+    "above it, fading bright colors towards white; Clip cuts each channel off at "
+    "the maximum. sRGB splats are not affected.",
     display_);
   tone_mapping_property_->addOption("Shoulder", 1);
   tone_mapping_property_->addOption("Clip", 0);

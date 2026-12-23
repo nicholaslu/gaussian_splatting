@@ -65,7 +65,10 @@ void main()
   float knee = 0.8 * ceiling;
   if (shoulder > 0.5 && peak > knee) {
     float range = ceiling - knee;
-    rgb *= (knee + range * (1.0 - exp((knee - peak) / range))) / peak;
+    vec4 x = vec4(rgb, peak);
+    vec4 rolled = mix(
+      x, knee + range * (1.0 - exp((knee - x) / range)), vec4(greaterThan(x, vec4(knee))));
+    rgb = mix(rolled.rgb, rgb * rolled.a / peak, 0.4);
   }
   rgb = min(rgb, vec3(ceiling));
   if (extended < 0.5) {

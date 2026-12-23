@@ -79,7 +79,10 @@ static half4 convertColor(float4 s, constant CompositeUniforms & u)
     const float knee = 0.8 * u.ceiling;
     if (u.shoulder > 0.5 && peak > knee) {
         const float range = u.ceiling - knee;
-        rgb *= (knee + range * (1.0 - metal::exp((knee - peak) / range))) / peak;
+        const float4 x = float4(rgb, peak);
+        const float4 rolled = metal::select(
+            x, knee + range * (1.0 - metal::exp((knee - x) / range)), x > knee);
+        rgb = metal::mix(rolled.rgb, rgb * rolled.a / peak, 0.4);
     }
     rgb = metal::min(rgb, u.ceiling);
     if (u.extended < 0.5) {

@@ -31,6 +31,10 @@ constexpr std::uint8_t kColorPrimariesBt709 = 0;
 constexpr std::uint8_t kColorPrimariesP3D65 = 1;
 constexpr std::uint8_t kColorPrimariesBt2020 = 2;
 
+// How much of the shoulder keeps the hue; the rest acts on each component. The
+// shaders have the same number.
+constexpr float kHuePreserved = 0.4f;
+
 // Laid out as the shaders' uniforms.
 struct ColorConversion
 {
@@ -168,17 +172,24 @@ inline std::array<float, 4> convertColor(const ColorConversion & c, const std::a
       return (r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) * c.exposure;
     };
   std::array<float, 3> rgb{row(c.to_bt709_r), row(c.to_bt709_g), row(c.to_bt709_b)};
-  // Scaling all three by what the largest needs keeps the hue.
+  // Scaling all three by what the largest needs keeps the hue, but turns bright
+  // light that is only slightly warm into a saturated orange. Rolling each off
+  // by itself fades it to white, and loses what is in it. This is between them.
   const float peak = std::max(rgb[0], std::max(rgb[1], rgb[2]));
   const float knee = 0.8f * c.ceiling;
-  float scale = 1.0f;
   if (c.shoulder > 0.5f && peak > knee) {
     const float range = c.ceiling - knee;
-    scale = (knee + range * (1.0f - std::exp((knee - peak) / range))) / peak;
+    const auto roll = [&](float x) {
+        return x > knee ? knee + range * (1.0f - std::exp((knee - x) / range)) : x;
+      };
+    const float scale = roll(peak) / peak;
+    for (float & x : rgb) {
+      x = kHuePreserved * x * scale + (1.0f - kHuePreserved) * roll(x);
+    }
   }
   std::array<float, 4> out{0.0f, 0.0f, 0.0f, alpha};
   for (int i = 0; i < 3; ++i) {
-    float x = std::min(rgb[i] * scale, c.ceiling);
+    float x = std::min(rgb[i], c.ceiling);
     if (c.extended < 0.5f) {
       x = std::max(x, 0.0f);
     }
