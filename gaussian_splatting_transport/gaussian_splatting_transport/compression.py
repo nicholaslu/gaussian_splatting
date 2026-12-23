@@ -68,6 +68,9 @@ def _compress_splats(msg, options):
     out.rasterize_mode = msg.rasterize_mode
     out.eps2d = msg.eps2d
     out.sh_degree = msg.sh_degree
+    out.color_encoding = msg.color_encoding
+    out.reference_white_nits = msg.reference_white_nits
+    out.color_primaries = msg.color_primaries
     out.count = len(msg.means) // 3
     out.format = options.format
     out.data = _encode(_arrays(msg), options, options.format)
@@ -81,6 +84,9 @@ def _decompress_splats(msg):
     out.rasterize_mode = msg.rasterize_mode
     out.eps2d = msg.eps2d
     out.sh_degree = msg.sh_degree
+    out.color_encoding = msg.color_encoding
+    out.reference_white_nits = msg.reference_white_nits
+    out.color_primaries = msg.color_primaries
     (out.means, out.scales, out.quats, out.opacities, out.sh_dc,
      out.sh_rest) = _codec.decode(msg.format, msg.type, msg.sh_degree, msg.count, msg.data)
     return out

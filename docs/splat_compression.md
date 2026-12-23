@@ -35,6 +35,11 @@ PNG images. The package is designed in
   - The colours are quantised with a fixed step and no range: DC as int16 at
     a step of 1/64, the higher coefficients as int8 at 1/32. The rare value
     beyond the int8 range escapes to a float16 stream of its own.
+  - The step was chosen and measured for sRGB colours. A DC step of 1/64 is
+    a colour step of about 1/227, roughly 8 bits. PQ and HLG colours need 10
+    bits or more, and linear colours, having no range, are not suited to a
+    fixed step at all; neither has been measured yet. Until it is, send them
+    with `float32-shuffle-zstd`.
   - Each stream is then zstd-compressed.
 - **About 27 to 29 bytes per Gaussian, 8 to 8.6 times smaller.** The PSNR
   loss stays within 0.07 dB on all three test maps, including the online

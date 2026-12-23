@@ -947,6 +947,28 @@ bool SplatRenderer::validate(const GaussianSplats & msg, std::size_t & count)
     return false;
   }
 
+  // Colors are blended in their encoding, as in training, so other encodings
+  // and primaries still draw; what is missing is the conversion of the blended
+  // image to the display, so their brightness and saturation are off.
+  if (msg.color_encoding != GaussianSplats::COLOR_ENCODING_SRGB ||
+    msg.color_primaries != GaussianSplats::COLOR_PRIMARIES_BT709)
+  {
+    static const char * const encodings[] = {"sRGB", "linear", "PQ", "HLG"};
+    static const char * const primaries[] = {"BT.709", "P3-D65", "BT.2020"};
+    const auto name = [](const char * const * names, std::size_t size, unsigned value) {
+        return value < size ? QString(names[value]) : QString("unknown (%1)").arg(value);
+      };
+    setStatus(
+      rviz_common::properties::StatusProperty::Warn, "Color",
+      QString(
+        "%1 encoding with %2 primaries is shown as sRGB with BT.709 primaries, without "
+        "conversion; this display does not convert colors yet.")
+      .arg(name(encodings, 4, msg.color_encoding))
+      .arg(name(primaries, 3, msg.color_primaries)));
+  } else {
+    deleteStatus("Color");
+  }
+
   if (msg.means.size() % 3 != 0) {
     setStatus(
       rviz_common::properties::StatusProperty::Error, "Message",

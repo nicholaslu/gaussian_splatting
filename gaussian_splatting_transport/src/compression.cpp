@@ -75,6 +75,9 @@ CompressedGaussianSplats compress(
   out.rasterize_mode = message.rasterize_mode;
   out.eps2d = message.eps2d;
   out.sh_degree = message.sh_degree;
+  out.color_encoding = message.color_encoding;
+  out.reference_white_nits = message.reference_white_nits;
+  out.color_primaries = message.color_primaries;
   out.count = static_cast<std::uint32_t>(v.count);
   out.format = options.format;
   if (options.format == codec::kIntStepZstd) {
@@ -125,6 +128,9 @@ GaussianSplats decompress(const CompressedGaussianSplats & message)
   out.rasterize_mode = message.rasterize_mode;
   out.eps2d = message.eps2d;
   out.sh_degree = message.sh_degree;
+  out.color_encoding = message.color_encoding;
+  out.reference_white_nits = message.reference_white_nits;
+  out.color_primaries = message.color_primaries;
   out.means = std::move(s.means);
   out.scales = std::move(s.scales);
   out.quats = std::move(s.quats);

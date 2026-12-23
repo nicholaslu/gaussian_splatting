@@ -27,6 +27,9 @@ gst::GaussianSplats scene(std::size_t n, std::uint8_t type, std::uint8_t sh_degr
   m.rasterize_mode = gst::GaussianSplats::RASTERIZE_MODE_ANTIALIASED;
   m.eps2d = 0.25f;
   m.sh_degree = sh_degree;
+  m.color_encoding = gst::GaussianSplats::COLOR_ENCODING_PQ;
+  m.reference_white_nits = 180.0f;
+  m.color_primaries = gst::GaussianSplats::COLOR_PRIMARIES_BT2020;
   auto fill = [&](std::vector<float> & v, std::size_t size, float scale) {
       v.resize(size);
       for (float & x : v) {
@@ -52,6 +55,9 @@ void expectSameFields(const gst::GaussianSplats & a, const gst::GaussianSplats &
   EXPECT_EQ(a.rasterize_mode, b.rasterize_mode);
   EXPECT_EQ(a.eps2d, b.eps2d);
   EXPECT_EQ(a.sh_degree, b.sh_degree);
+  EXPECT_EQ(a.color_encoding, b.color_encoding);
+  EXPECT_EQ(a.reference_white_nits, b.reference_white_nits);
+  EXPECT_EQ(a.color_primaries, b.color_primaries);
 }
 
 gst::CompressionOptions lossless()

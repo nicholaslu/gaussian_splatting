@@ -46,6 +46,35 @@ float32 eps2d 0.3
 # sum_k SH_k(d)*c_k + 0.5, where the degree 0 basis SH_0 is 0.28209479177387814.
 uint8 sh_degree
 
+# What the evaluated color means. Primitives are blended with the color as it
+# comes out of the SH evaluation, in this encoding, as they were in training;
+# a viewer decodes the blended image only after dividing its alpha out.
+uint8 COLOR_ENCODING_SRGB=0     # Display sRGB curve, [0, 1]
+uint8 COLOR_ENCODING_LINEAR=1   # Linear light, 1.0 being reference white
+uint8 COLOR_ENCODING_PQ=2       # SMPTE ST 2084 signal, [0, 1], 1.0 being
+                                # 10000 nit
+uint8 COLOR_ENCODING_HLG=3      # BT.2100 HLG signal, [0, 1], decoded with
+                                # the OOTF for a nominal peak of 1000 nit
+                                # (system gamma 1.2), which puts reference
+                                # white, the 75% signal, at 203 nit
+
+uint8 color_encoding
+
+# Luminance in nit of reference (diffuse) white, which a viewer shows at the
+# display's SDR white. For PQ and HLG it says where in the content's absolute
+# range diffuse white lies; for LINEAR it is the luminance of 1.0. Unused for
+# SRGB. 203 is the BT.2408 value.
+float32 reference_white_nits 203.0
+
+# Primaries of the color, all with the D65 white point. P3_D65 is the gamut
+# of Display P3 and of P3-D65 mastering, not DCI-P3, whose white differs.
+# BT.2100 HDR (HDR10, HLG) is BT2020 with COLOR_ENCODING_PQ or _HLG.
+uint8 COLOR_PRIMARIES_BT709=0   # Also sRGB's
+uint8 COLOR_PRIMARIES_P3_D65=1
+uint8 COLOR_PRIMARIES_BT2020=2
+
+uint8 color_primaries
+
 # The primitive count N is len(means)/3. The remaining arrays are sized
 # relative to it:
 #   scales     3*N, or 2*N when type is TYPE_2DGS

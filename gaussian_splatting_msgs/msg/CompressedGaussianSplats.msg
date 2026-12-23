@@ -18,6 +18,19 @@ uint8 rasterize_mode
 float32 eps2d 0.3
 uint8 sh_degree
 
+uint8 COLOR_ENCODING_SRGB=0
+uint8 COLOR_ENCODING_LINEAR=1
+uint8 COLOR_ENCODING_PQ=2
+uint8 COLOR_ENCODING_HLG=3
+uint8 color_encoding
+
+float32 reference_white_nits 203.0
+
+uint8 COLOR_PRIMARIES_BT709=0
+uint8 COLOR_PRIMARIES_P3_D65=1
+uint8 COLOR_PRIMARIES_BT2020=2
+uint8 color_primaries
+
 # The primitive count N. data encodes N primitives with GaussianSplats' array
 # sizes for this type and sh_degree.
 uint32 count

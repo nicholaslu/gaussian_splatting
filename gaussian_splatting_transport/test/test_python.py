@@ -36,6 +36,9 @@ def splats(n, seed, sh_degree=3, type_=0):
     m.header.stamp.sec = seed
     m.type = type_
     m.sh_degree = sh_degree
+    m.color_encoding = GaussianSplats.COLOR_ENCODING_HLG
+    m.reference_white_nits = 180.0
+    m.color_primaries = GaussianSplats.COLOR_PRIMARIES_P3_D65
     scales = 3 if type_ == 0 else 2
     rest = 3 * ((sh_degree + 1) ** 2 - 1)
 

@@ -28,8 +28,8 @@ namespace gaussian_splatting_rviz_plugins
 // revision over as the chunks to remove and the chunks to replace.
 //
 // A chunk that cannot be shown is turned into a removal of its id, so that
-// its revision still completes: one whose type, rasterize_mode, eps2d or
-// sh_degree differs from the session's (an error), and one in another frame
+// its revision still completes: one whose type, rasterize_mode, eps2d,
+// sh_degree or color attributes differ from the session's (an error), and one in another frame
 // than the map's (a warning). A message whose ids and chunks differ in length
 // is ignored whole, and an id repeated within a revision is ignored after its
 // first appearance; both are errors.
@@ -133,6 +133,9 @@ private:
     std::uint8_t rasterize_mode = 0;
     float eps2d = 0.0f;
     std::uint8_t sh_degree = 0;
+    std::uint8_t color_encoding = 0;
+    float reference_white_nits = 0.0f;
+    std::uint8_t color_primaries = 0;
   };
 
   // Whether `chunk` can be shown; records the error or warning if not.

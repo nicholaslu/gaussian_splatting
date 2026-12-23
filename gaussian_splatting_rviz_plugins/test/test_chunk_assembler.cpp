@@ -246,6 +246,13 @@ void testChunksThatCannotBeShownAreRemoved()
   auto warnings = s.assembler.takeWarnings();
   CHECK(warnings.size() == 1 && warnings[0].find("odom") != std::string::npos);
   CHECK(s.assembler.takeErrors().empty());
+  // Another color encoding than the session's: an error, like the degree.
+  m = std::make_shared<Message>(*message(1, 4, 1, false, {{4, 40}}));
+  m->chunks[0].color_encoding = Splats::COLOR_ENCODING_PQ;
+  CHECK(s.feed(m) == Applied{4});
+  CHECK((s.map == Map{{3, 30}}));
+  errors = s.assembler.takeErrors();
+  CHECK(errors.size() == 1 && errors[0].find("color_encoding 2") != std::string::npos);
 }
 
 void testTimesAndCounts()

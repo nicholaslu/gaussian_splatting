@@ -37,8 +37,9 @@ bool snapshot
 # Chunks added or replaced: chunks[i] is the chunk with id ids[i], with the
 # conventions of GaussianSplats. Each chunk's header gives the frame its
 # primitives are expressed in and the time of its content, which may be
-# earlier than the revision's. type, rasterize_mode, eps2d and sh_degree must
-# be the same for every chunk of a session.
+# earlier than the revision's. type, rasterize_mode, eps2d, sh_degree,
+# color_encoding, reference_white_nits and color_primaries must be the same
+# for every chunk of a session.
 uint64[] ids
 GaussianSplats[] chunks
 

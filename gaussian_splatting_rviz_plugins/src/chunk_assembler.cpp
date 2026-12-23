@@ -96,21 +96,27 @@ bool ChunkAssembler::accept(const Message & message, std::size_t index)
       "\"; not drawn");
     return false;
   }
-  const Attributes a{c.type, c.rasterize_mode, c.eps2d, c.sh_degree};
+  const Attributes a{c.type, c.rasterize_mode, c.eps2d, c.sh_degree, c.color_encoding,
+    c.reference_white_nits, c.color_primaries};
   if (!attributes_) {
     attributes_ = a;
     return true;
   }
   const Attributes & s = *attributes_;
+  const auto describe = [](const Attributes & x) {
+      return "type " + std::to_string(x.type) + ", rasterize_mode " +
+             std::to_string(x.rasterize_mode) + ", eps2d " + std::to_string(x.eps2d) +
+             ", sh_degree " + std::to_string(x.sh_degree) + ", color_encoding " +
+             std::to_string(x.color_encoding) + ", reference_white_nits " +
+             std::to_string(x.reference_white_nits) + ", color_primaries " +
+             std::to_string(x.color_primaries);
+    };
   if (a.type != s.type || a.rasterize_mode != s.rasterize_mode || a.eps2d != s.eps2d ||
-    a.sh_degree != s.sh_degree)
+    a.sh_degree != s.sh_degree || a.color_encoding != s.color_encoding ||
+    a.reference_white_nits != s.reference_white_nits || a.color_primaries != s.color_primaries)
   {
     errors_.push_back(
-      name + " has type " + std::to_string(a.type) + ", rasterize_mode " +
-      std::to_string(a.rasterize_mode) + ", eps2d " + std::to_string(a.eps2d) +
-      ", sh_degree " + std::to_string(a.sh_degree) + " where the session has " +
-      std::to_string(s.type) + ", " + std::to_string(s.rasterize_mode) + ", " +
-      std::to_string(s.eps2d) + ", " + std::to_string(s.sh_degree) + "; not drawn");
+      name + " has " + describe(a) + " where the session has " + describe(s) + "; not drawn");
     return false;
   }
   return true;

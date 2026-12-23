@@ -162,8 +162,9 @@ bool snapshot
 # Chunks added or replaced: chunks[i] is the chunk with id ids[i], with the
 # conventions of GaussianSplats. Each chunk's header gives the frame its
 # primitives are expressed in and the time of its content, which may be
-# earlier than the revision's. type, rasterize_mode, eps2d and sh_degree must
-# be the same for every chunk of a session.
+# earlier than the revision's. type, rasterize_mode, eps2d, sh_degree,
+# color_encoding, reference_white_nits and color_primaries must be the same
+# for every chunk of a session.
 uint64[] ids
 GaussianSplats[] chunks
 
@@ -298,8 +299,9 @@ Deliberately left out of the first version:
 - **A snapshot applies whatever the subscriber holds.** Chunks it does not
   list are removed.
 - **A new session drops everything.**
-- **Wrong attributes.** A chunk whose `type`, `rasterize_mode`, `eps2d` or
-  `sh_degree` differs from the session's is rejected with an error status.
+- **Wrong attributes.** A chunk whose `type`, `rasterize_mode`, `eps2d`,
+  `sh_degree`, `color_encoding`, `reference_white_nits` or `color_primaries`
+  differs from the session's is rejected with an error status.
 - **Malformed messages.** A message whose `ids` and `chunks` differ in
   length, or that repeats an id of its revision, is rejected the same way.
 

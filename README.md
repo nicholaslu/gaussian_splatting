@@ -147,8 +147,14 @@ coefficients (the display evaluates up to degree 3). 3DGS `.ply` files store log
 logit-opacities and unnormalised (w, x, y, z) quaternions, which the publisher
 converts. `rasterize_mode` and `eps2d` describe how the opacities were trained,
 so that data from antialiased training (Mip-Splatting) is drawn as it was
-fitted. See [`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg)
-for the exact layout.
+fitted. `color_encoding`, `reference_white_nits` and `color_primaries` say
+what the colours mean: the sRGB curve (the default), linear light, PQ or HLG,
+with BT.709, P3-D65 or BT.2020 primaries. The splats are blended in that
+encoding, as in training. The display does not convert other encodings or
+primaries yet: it draws them as sRGB with BT.709 primaries and says so in a
+`Color` warning. See
+[`GaussianSplats.msg`](gaussian_splatting_msgs/msg/GaussianSplats.msg) for the
+exact layout.
 
 The message also defines 2D Gaussian splats (`TYPE_2DGS`, oriented discs).
 The display draws them as the 2DGS reference does, intersecting each pixel's
