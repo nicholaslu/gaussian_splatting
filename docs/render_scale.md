@@ -3,6 +3,30 @@
 The display's `Training Focal Length` property, what it corrects, what it
 cannot, and the measurements behind it (2026-12-24).
 
+## When to set it
+
+| Model | Advice |
+|---|---|
+| Trained antialiased | Fine without. Set it when the window has finer pixels than the training images: it gains 1 to 3 dB there. Publish it with `--rasterize-mode antialiased`, or it is drawn as a classic one |
+| Classic 3DGS | At 0 it looks as in other viewers. Set it when the picture looks thin and dark (finer pixels) or smeared and heavy (coarser pixels, often a window smaller than the training images) |
+| Mip-Splatting | Leave it at 0; it gains little and softens the picture |
+
+The value is `fy` for the images **as they were trained on**:
+
+    Training Focal Length = fy * training image height / height fy was given for
+
+- COLMAP gives `fy` and the height in `cameras.txt` (or `cameras.bin`), for the
+  images COLMAP was run on. Trained on images shrunk to a quarter, divide by 4.
+- The 3DGS reference writes `cameras.json` beside the model, with an `fy` and
+  the `height` it was given for, which can be the original photograph's: the
+  pretrained Garden has 3852.4 for 3361 pixels and was trained at 840, so its
+  value is 3852.4 * 840 / 3361 = 962.8.
+- The reference shrinks images by `-r`, and on its own when they are wider than
+  1600 pixels.
+
+The property is saved in the `.rviz` file with the display, so it is entered
+once per scene; it has to be changed when the display's topic brings another.
+
 ## What goes wrong
 
 Training widens every projected splat by a fixed variance, `eps2d` (0.3 px² in
@@ -123,6 +147,18 @@ and 17.28 without.
   at scales 2 and 4 on the classic models, but cost 0.1 to 2.6 dB at the
   training resolution, and it does not work on the antialiased model (24.52 to
   19.97 dB at scale 2). It belongs in training.
+
+## Decisions
+
+Made by the package's owner on 2026-12-24, after seeing the comparisons:
+
+- The filter went into `master` as a display property.
+- **No training focal length in the message for now.** It would save entering
+  the value by hand, but changes the message for every publisher, subscriber
+  and recorded bag. It can be reconsidered when the message has to change for
+  another reason.
+- **Off by default.** At 0 the display uses the fixed 0.3 px², as other viewers
+  do.
 
 ## Limits
 
