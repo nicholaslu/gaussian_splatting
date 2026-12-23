@@ -148,7 +148,8 @@ if [ -x "$plugin/test_chunk_layout" ] && [ -x "$plugin/test_chunk_assembler" ]; 
     set +u
     source "$ros_setup"
     source "$workspace/install-stock/setup.bash"
-    "$plugin/test_chunk_layout" && "$plugin/test_chunk_assembler"
+    "$plugin/test_chunk_layout" && "$plugin/test_chunk_assembler" &&
+      "$plugin/test_color_conversion"
   ) > "$workspace/plugin.log" 2>&1; then
     echo "Plug-in tests: passed"
   else
@@ -204,6 +205,17 @@ if [ "$verify" = 1 ]; then
     fi
   else
     echo "OpenGL verifier: not built (EGL or GLEW missing)"
+    failed=1
+  fi
+  composite=$workspace/build-patched/gaussian_splatting_rviz_plugins/verify_gl_composite
+  if [ -x "$composite" ]; then
+    timeout --kill-after=5 "$verify_timeout" "$composite" \
+      "$workspace/src/gaussian_splatting_rviz_plugins/ogre_media/materials/programs/GLSL" \
+      < /dev/null 2>&1 | sed 's/^/  /'
+    code=${PIPESTATUS[0]}
+    [ $code -eq 0 ] || [ $code -eq 77 ] || failed=1
+  else
+    echo "OpenGL composite check: not built (EGL or GLEW missing)"
     failed=1
   fi
 fi
