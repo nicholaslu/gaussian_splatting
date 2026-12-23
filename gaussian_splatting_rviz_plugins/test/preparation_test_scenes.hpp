@@ -150,11 +150,18 @@ inline ViewParameters makeView(
   return view;
 }
 
+// The filters a message can ask for, classic and antialiased, and both in
+// pixels twice as fine as the training images' and half as fine.
+inline const ScreenFilter kFilters[6] = {
+  trainedFilter(0.3f, false, 0.0f, 0.0f), trainedFilter(0.3f, true, 0.0f, 0.0f),
+  trainedFilter(0.3f, false, 2.0f, 1.0f), trainedFilter(0.3f, true, 2.0f, 1.0f),
+  trainedFilter(0.3f, false, 1.0f, 2.0f), trainedFilter(0.3f, true, 1.0f, 2.0f)};
+
 // A 1280x720 perspective camera at the origin looking down -z, near 0.1 and
 // far 100, with a [0, 1] depth range as getProjectionMatrixWithRSDepth() gives
 // it on Metal. The GPU is checked against projectSplat() with the same matrix,
 // so the range does not matter to the checks. The node and view transforms are identity, so worldview is too.
-inline ProjectionParameters makeProjection(float antialiased)
+inline ProjectionParameters makeProjection(ScreenFilter filter)
 {
   ProjectionParameters projection{};
   const float width = 1280.0f;
@@ -177,8 +184,8 @@ inline ProjectionParameters makeProjection(float antialiased)
   projection.viewport_size[2] = 1.0f / width;
   projection.viewport_size[3] = 1.0f / height;
   projection.fovy = fovy;
-  projection.eps2d = 0.3f;
-  projection.antialiased = antialiased;
+  projection.eps2d = filter.variance;
+  projection.fitted_variance = filter.fitted;
   projection.sigma_radius = 3.0f;
   projection.near_clip = near_clip;
   return projection;
@@ -188,7 +195,7 @@ inline ProjectionParameters makeProjection(float antialiased)
 // variance, and no antialiasing compensation, which 2DGS does not have.
 inline ProjectionParameters makeSurfelProjection()
 {
-  ProjectionParameters projection = makeProjection(0.0f);
+  ProjectionParameters projection = makeProjection(kFilters[0]);
   projection.eps2d = 0.5f;
   return projection;
 }

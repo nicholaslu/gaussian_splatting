@@ -289,6 +289,12 @@ if(BUILD_TESTING)
   target_compile_features(test_color_conversion PRIVATE cxx_std_17)
   add_test(NAME test_color_conversion COMMAND test_color_conversion)
 
+  # The screen-space filter at other resolutions than the training images'.
+  add_executable(test_screen_filter test/test_screen_filter.cpp)
+  target_include_directories(test_screen_filter PRIVATE include)
+  target_compile_features(test_screen_filter PRIVATE cxx_std_17)
+  add_test(NAME test_screen_filter COMMAND test_screen_filter)
+
   # The chunk display's assembly of revisions, against the cases
   # tools/test_splat_chunks.py checks the Python reference with.
   if(GSPLAT_TRANSPORT)

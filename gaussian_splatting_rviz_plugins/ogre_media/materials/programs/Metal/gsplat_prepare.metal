@@ -70,7 +70,7 @@ struct ProjectionParameters
   float4 viewport_size;
   float fovy;
   float eps2d;
-  float antialiased;
+  float fitted_variance;
   float sigma_radius;
   float min_contribution;
   float near_clip;
@@ -574,12 +574,13 @@ static ProjectedInstance projectSplat(
   const float b = dot(t0, sigma * t1);
   float c = dot(t1, sigma * t1);
 
-  const float detOriginal = a * c - b * b;
+  const float detFitted = (a + q.fitted_variance) * (c + q.fitted_variance) - b * b;
   a += q.eps2d;
   c += q.eps2d;
   const float detBlurred = a * c - b * b;
-  const float compensation = sqrt(max(detOriginal / detBlurred, 0.0));
-  const float alpha = splat.opacity * mix(1.0, compensation, q.antialiased);
+  const float compensation = q.fitted_variance < q.eps2d ?
+    sqrt(max(detFitted / detBlurred, 0.0)) : 1.0;
+  const float alpha = splat.opacity * compensation;
   const float alphaCutoff = 1.0 / 255.0;
   if (alpha < alphaCutoff) {
     return out;

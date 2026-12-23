@@ -138,6 +138,8 @@ constexpr std::size_t kMaxGlslExactTexels = 1u << 24;
 // next is complete), and the camera may speed up meanwhile, as zooming does.
 constexpr std::size_t kIncrementalLifetimeFrames = 8;
 constexpr float kIncrementalMotionSafety = 1.5f;
+// How much wider than the view an incremental order is culled.
+constexpr float kIncrementalMargin = 1.15f;
 
 // The smallest whole number of splats' worth of texels that is at least wanted.
 unsigned int roundUpToWholeSplats(std::size_t wanted)
@@ -712,6 +714,23 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     offscreen_property_);
   static_refresh_property_->setMin(0.0f);
   static_refresh_property_->setMax(10.0f);
+
+  training_focal_property_ = new rviz_common::properties::FloatProperty(
+    "Training Focal Length", 0.0f,
+    "Focal length of the images the splats were trained on, in pixels of those "
+    "images: fy in COLMAP's cameras or in cameras.json, divided by the factor the "
+    "images were shrunk by for training. 0 turns this off.\n\n"
+    "Training blurs every splat by a fixed part of a pixel, and fits the splats "
+    "with that blur. In a window with finer pixels than the training images, which "
+    "a high-density screen easily has, the same blur is too small: splats come out "
+    "thin, lines break up and the picture darkens. In one with coarser pixels it "
+    "is too large, and splats grow over each other. With the focal length known, "
+    "splats keep the size and weight they were trained with. This adds no detail "
+    "the training images did not have.\n\n"
+    "It has no effect in an orthographic view, and on 2D Gaussian splats only "
+    "where the window's pixels are the finer ones.",
+    display_);
+  training_focal_property_->setMin(0.0f);
 
   exposure_property_ = new rviz_common::properties::FloatProperty(
     "Exposure", 0.0f,
@@ -1488,8 +1507,7 @@ bool SplatRenderer::replaceChunk(ChunkId id, const GaussianSplats & msg)
   surfels_ = surfels;
   sh_coefficients_ = coefficients;
   eps2d_ = msg.eps2d;
-  antialiased_ =
-    msg.rasterize_mode == GaussianSplats::RASTERIZE_MODE_ANTIALIASED ? 1.0f : 0.0f;
+  antialiased_ = msg.rasterize_mode == GaussianSplats::RASTERIZE_MODE_ANTIALIASED;
   color_encoding_ = msg.color_encoding;
   color_primaries_ = msg.color_primaries;
   reference_white_nits_ = msg.reference_white_nits;
@@ -1803,6 +1821,27 @@ void SplatRenderer::fallBackToCpuPreparation(ChunkId id, const GaussianSplats * 
   }
 }
 
+Ogre::Viewport * SplatRenderer::rasterViewport() const
+{
+  return splat_texture_ && rtt_viewport_ ? rtt_viewport_ : mainViewport();
+}
+
+ScreenFilter SplatRenderer::screenFilter() const
+{
+  float focal = 0.0f;
+  const float training_focal = training_focal_property_->getFloat();
+  const Ogre::Viewport * raster = rasterViewport();
+  const rviz_common::ViewController * view = context_->getViewManager()->getCurrent();
+  const Ogre::Camera * camera = view ? view->getCamera() : nullptr;
+  if (training_focal > 0.0f && raster && camera &&
+    camera->getProjectionType() == Ogre::PT_PERSPECTIVE)
+  {
+    focal = static_cast<float>(raster->getActualHeight()) * 0.5f /
+      std::tan(static_cast<float>(camera->getFOVy().valueRadians()) * 0.5f);
+  }
+  return trainedFilter(eps2d_, antialiased_, focal, training_focal);
+}
+
 void SplatRenderer::applyShaderParams()
 {
   if (!material_) {
@@ -1823,8 +1862,9 @@ void SplatRenderer::applyShaderParams()
   // write into the parameter block, and this avoids needing moc for a
   // property-changed slot.
   const Ogre::GpuProgramParametersSharedPtr params = pass->getVertexProgramParameters();
-  params->setNamedConstant("eps2d", eps2d_);
-  params->setNamedConstant("antialiased", antialiased_);
+  const ScreenFilter filter = screenFilter();
+  params->setNamedConstant("eps2d", filter.variance);
+  params->setNamedConstant("fitted_variance", filter.fitted);
   params->setNamedConstant("sigma_radius", sigma_radius_property_->getFloat());
 
   // The shader turns a splat index into a texel coordinate, so it needs the
@@ -2004,6 +2044,7 @@ void SplatRenderer::sortIndexBuffer()
   const bool culling_enabled = culling_property_->getBool();
   const float min_screen_radius = min_screen_radius_property_->getFloat();
   const float sigma_radius = sigma_radius_property_->getFloat();
+  const ScreenFilter filter = screenFilter();
 
   // GPU preparation bakes the projection into every instance, so unlike the
   // draw order it has to follow the camera exactly: any change to what the
@@ -2025,7 +2066,8 @@ void SplatRenderer::sortIndexBuffer()
     viewport_width != last_viewport_width_ || viewport_height != last_viewport_height_ ||
     culling_enabled != last_culling_enabled_ ||
     std::abs(min_screen_radius - last_min_screen_radius_) >= 0.0001f ||
-    std::abs(sigma_radius - last_sigma_radius_) >= 0.0001f;
+    std::abs(sigma_radius - last_sigma_radius_) >= 0.0001f ||
+    filter.variance != last_filter_.variance || filter.fitted != last_filter_.fitted;
   const bool camera_changed = projection_changed ||
     (camera_position - last_camera_position_).squaredLength() >= 0.0001f ||
     (camera_direction - last_camera_direction_).squaredLength() >= 0.000001f;
@@ -2048,6 +2090,7 @@ void SplatRenderer::sortIndexBuffer()
   last_culling_enabled_ = culling_enabled;
   last_min_screen_radius_ = min_screen_radius;
   last_sigma_radius_ = sigma_radius;
+  last_filter_ = filter;
   last_projection_ = projection;
   sort_dirty_ = false;
   // Anything that needed a new draw order needs a new image too.
@@ -2100,18 +2143,31 @@ void SplatRenderer::sortIndexBuffer()
     target[2] = static_cast<float>(frustum_planes[plane].normal.z);
     target[3] = static_cast<float>(frustum_planes[plane].d);
   }
-  if (moving) {
+  // Culling tests the splats' extent in 3D, which the screen-space filter
+  // reaches beyond. eps2d's own two pixels are left out, but a filter scaled up
+  // by Training Focal Length would leave a visible rim.
+  Ogre::Real filter_margin_x = 1.0f;
+  Ogre::Real filter_margin_y = 1.0f;
+  const Ogre::Viewport * raster = rasterViewport();
+  if (filter.variance > eps2d_ && raster && raster->getActualWidth() > 0) {
+    const Ogre::Real reach = 2.0f * sigma_radius * std::sqrt(filter.variance);
+    filter_margin_x += reach / static_cast<Ogre::Real>(raster->getActualWidth());
+    filter_margin_y += reach / static_cast<Ogre::Real>(raster->getActualHeight());
+  }
+  if (moving || filter_margin_x > 1.0f) {
     // An incremental order is drawn from for frames after the camera it was
     // culled for has moved on, so it is culled against a frustum a little
     // wider than the view, and splats the camera turns towards are already
-    // in it. The sides are the planes Ogre derives from projection * view
+    // in it. The filter's reach widens it the same way. The sides are the
+    // planes Ogre derives from projection * view
     // (Frustum::updateFrustumPlanesImpl), with x and y of the projection
-    // scaled down to widen the frustum by kIncrementalMargin.
-    constexpr Ogre::Real kIncrementalMargin = 1.15f;
+    // scaled down to widen the frustum by the margins.
+    const Ogre::Real margin_x = (moving ? kIncrementalMargin : 1.0f) * filter_margin_x;
+    const Ogre::Real margin_y = (moving ? kIncrementalMargin : 1.0f) * filter_margin_y;
     Ogre::Matrix4 widened = camera->getProjectionMatrix();
     for (int column = 0; column < 4; ++column) {
-      widened[0][column] /= kIncrementalMargin;
-      widened[1][column] /= kIncrementalMargin;
+      widened[0][column] /= margin_x;
+      widened[1][column] /= margin_y;
     }
     // Widening turns about the camera, which covers it turning but not it
     // moving: zooming out backs the camera away, and splats near it that were
@@ -2122,7 +2178,7 @@ void SplatRenderer::sortIndexBuffer()
     // the distance it backs away, plus its sideways movement over the
     // widened half angle. A still camera pulls nothing back.
     Ogre::Matrix4 culled_view = view_matrix;
-    if (perspective && recent_camera_positions_.size() > 1) {
+    if (moving && perspective && recent_camera_positions_.size() > 1) {
       const Ogre::Vector3 moved =
         (camera_position - recent_camera_positions_.front()) *
         (static_cast<Ogre::Real>(kIncrementalLifetimeFrames) /
@@ -2177,7 +2233,7 @@ void SplatRenderer::sortIndexBuffer()
     static_cast<float>(viewport_height) * 0.5f;
   parameters.sigma_radius = sigma_radius;
   parameters.min_screen_radius = min_screen_radius;
-  parameters.eps2d = eps2d_;
+  parameters.eps2d = filter.variance;
   parameters.count = static_cast<std::uint32_t>(splat_count_);
   parameters.viewport_height = viewport_height;
   parameters.sh_coefficients = static_cast<std::uint32_t>(sh_coefficients_);
@@ -2318,9 +2374,7 @@ void SplatRenderer::setSplatsVisible(bool visible)
 ProjectionParameters SplatRenderer::makeProjectionParameters(
   Ogre::Camera * camera, float sigma_radius)
 {
-  // The viewport that rasterises the splats: the offscreen target when there is
-  // one, the window otherwise.
-  Ogre::Viewport * raster = splat_texture_ && rtt_viewport_ ? rtt_viewport_ : mainViewport();
+  Ogre::Viewport * raster = rasterViewport();
   const unsigned int width = raster ? raster->getActualWidth() : 0;
   const unsigned int height = raster ? raster->getActualHeight() : 0;
 
@@ -2355,8 +2409,9 @@ ProjectionParameters SplatRenderer::makeProjectionParameters(
   projection.viewport_size[2] = width > 0 ? 1.0f / static_cast<float>(width) : 0.0f;
   projection.viewport_size[3] = height > 0 ? 1.0f / static_cast<float>(height) : 0.0f;
   projection.fovy = static_cast<float>(camera->getFOVy().valueRadians());
-  projection.eps2d = eps2d_;
-  projection.antialiased = antialiased_;
+  const ScreenFilter filter = screenFilter();
+  projection.eps2d = filter.variance;
+  projection.fitted_variance = filter.fitted;
   projection.sigma_radius = sigma_radius;
   // Like Minimum Screen Radius, only while culling.
   projection.min_contribution =
@@ -2384,7 +2439,7 @@ void SplatRenderer::applySurfelShaderParams(
     const Ogre::GpuProgramParametersSharedPtr params = vertex ?
       pass->getVertexProgramParameters() : pass->getFragmentProgramParameters();
     if (params->_findNamedConstantDefinition("near_depth")) {
-      params->setNamedConstant("eps2d", eps2d_);
+      params->setNamedConstant("eps2d", projection.eps2d);
       params->setNamedConstant("near_depth", near_depth);
     }
   }
@@ -2456,14 +2511,15 @@ void SplatRenderer::updateOffscreenReuse()
   }
   const Ogre::Matrix4 node_transform = splat_node_->_getFullTransform();
   const float sigma_radius = sigma_radius_property_->getFloat();
+  const ScreenFilter filter = screenFilter();
   redraw = redraw || node_transform != last_drawn_node_transform_ ||
-    sigma_radius != last_drawn_sigma_radius_ || eps2d_ != last_drawn_eps2d_ ||
-    antialiased_ != last_drawn_antialiased_ ||
+    sigma_radius != last_drawn_sigma_radius_ || filter.variance != last_drawn_eps2d_ ||
+    filter.fitted != last_drawn_fitted_variance_ ||
     now - last_offscreen_draw_ >= std::chrono::duration<float>(interval);
   last_drawn_node_transform_ = node_transform;
   last_drawn_sigma_radius_ = sigma_radius;
-  last_drawn_eps2d_ = eps2d_;
-  last_drawn_antialiased_ = antialiased_;
+  last_drawn_eps2d_ = filter.variance;
+  last_drawn_fitted_variance_ = filter.fitted;
 
   // An inactive target is skipped by RenderSystem::_updateAllRenderTargets()
   // and keeps its last contents, which the composite in the window goes on

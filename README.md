@@ -178,6 +178,7 @@ measurements. In brief:
 | ↳ Minimum Contribution | 0 | Also skip splats adding up to less than this many opaque pixels; 0.1-0.25 saves 10-18% of the splat pass on Garden |
 | Incremental Preparation | on | While the camera moves, draw from the last complete draw order and build the next one over five frames |
 | ↳ Colour Refresh | Half per frame | Re-evaluate view-dependent colour for the moving camera: Off, Half per frame or Every frame |
+| Training Focal Length | 0 (off) | Focal length of the training images in their pixels: keeps splats the size and weight they were trained with in a window of another resolution ([`docs/render_scale.md`](docs/render_scale.md)) |
 | Offscreen Rendering | on | Draw the splats into their own target and composite it, avoiding the window's 4x MSAA |
 | ↳ Render Scale | 1.0 | Resolution of that target relative to the window |
 | ↳ Antialiasing | Off | MSAA for the target; smooths only where other displays occlude the splats |
@@ -260,6 +261,8 @@ OpenGL path differently.
 - [`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md): streaming
   a changing map in chunks across a network, and
   [`docs/splat_compression.md`](docs/splat_compression.md): its compressed formats
+- [`docs/render_scale.md`](docs/render_scale.md): drawing splats at another
+  resolution than they were trained at
 - [`docs/known_issues.md`](docs/known_issues.md)
 
 ## License

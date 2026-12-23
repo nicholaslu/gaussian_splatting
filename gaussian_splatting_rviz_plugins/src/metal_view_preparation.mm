@@ -396,8 +396,8 @@ private:
     const auto * state =
       static_cast<const MetalViewPreparationCore::State *>(core_->stateBuffer().contents);
     std::fprintf(stderr,
-      "[gsplat debug] viewport %gx%g fovy %g eps2d %g antialiased %g sigma %g visible %u\n",
-      q.viewport_size[0], q.viewport_size[1], q.fovy, q.eps2d, q.antialiased, q.sigma_radius,
+      "[gsplat debug] viewport %gx%g fovy %g eps2d %g fitted %g sigma %g visible %u\n",
+      q.viewport_size[0], q.viewport_size[1], q.fovy, q.eps2d, q.fitted_variance, q.sigma_radius,
       state->visible);
     for (int r = 0; r < 4; ++r) {
       std::fprintf(stderr, "[gsplat debug]   worldview %10.5g %10.5g %10.5g %10.5g   "

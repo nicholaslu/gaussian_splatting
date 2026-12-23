@@ -10,7 +10,7 @@ vertex_program GaussianSplatting/RVizVP glsl
     param_named_auto fovy fov
     param_named_auto render_target_flipping render_target_flipping
     param_named eps2d float 0.3
-    param_named antialiased float 0.0
+    param_named fitted_variance float 0.3
     param_named sigma_radius float 3.0
     param_named splat_data_size float4 768 1 0.00130208333 1
     param_named splat_data int 0

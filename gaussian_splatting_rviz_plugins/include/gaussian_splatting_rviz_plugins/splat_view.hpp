@@ -271,8 +271,10 @@ struct alignas (16) ProjectionParameters
   float worldviewproj_rows[16];
   float viewport_size[4];
   float fovy;
+  // The screen-space filter's variance in square pixels, and the part of it the
+  // stored opacities already allow for; see trainedFilter().
   float eps2d;
-  float antialiased;
+  float fitted_variance;
   float sigma_radius;
   // Splats whose whole footprint adds up to less than this many fully opaque
   // pixels are not drawn; 0 draws every splat. See splatContribution().
@@ -407,13 +409,15 @@ inline void projectSplat(
   const float b = quadratic(t0, t1);
   float c = quadratic(t1, t1);
 
-  const float det_original = a * c - b * b;
+  // A filter wider than the opacities allow for spreads the splat over more
+  // pixels, so its opacity is lowered to keep what it adds to the image.
+  const float det_fitted = (a + q.fitted_variance) * (c + q.fitted_variance) - b * b;
   a += q.eps2d;
   c += q.eps2d;
-  const float det_blurred = a * c - b * b;
-  const float compensation = std::sqrt(std::max(det_original / det_blurred, 0.0f));
-  // The compensation is only right for opacities optimised with it applied.
-  const float alpha = splat.opacity * (1.0f + (compensation - 1.0f) * q.antialiased);
+  const float det_filtered = a * c - b * b;
+  const float compensation = q.fitted_variance < q.eps2d ?
+    std::sqrt(std::max(det_fitted / det_filtered, 0.0f)) : 1.0f;
+  const float alpha = splat.opacity * compensation;
   const float alpha_cutoff = 1.0f / 255.0f;
   if (alpha < alpha_cutoff) {
     return;
@@ -510,6 +514,45 @@ inline float surfelConic(
   half_extent[0] = std::sqrt(std::max(hx, 1e-4f));
   half_extent[1] = std::sqrt(std::max(hy, 1e-4f));
   return d;
+}
+
+// The screen-space filter that draws splats as they were trained. Training adds
+// eps2d to every splat's projected covariance in its own pixels, and fits the
+// opacities with that. A display's pixels are finer or coarser by ratio, its
+// focal length over the training images', and the filter has to follow:
+//
+//   finer    The training filter covers more of them. Left at eps2d the splats
+//            come out thinner than what was fitted, with gaps between them.
+//   coarser  The training filter covers less than one, and eps2d is still what
+//            stops splats from slipping between them. It spreads each splat
+//            wider than what was fitted, so its opacity has to come down, or
+//            the splats grow over each other.
+//
+// variance is what to add, and fitted the part the opacities allow for: all of
+// it as trained in the classic mode, none in the antialiased one, which always
+// compensates. training_focal is in pixels of the training images; 0, for not
+// known, gives the filter as trained.
+struct ScreenFilter
+{
+  float variance;
+  float fitted;
+};
+inline ScreenFilter trainedFilter(
+  float eps2d, bool antialiased, float focal, float training_focal)
+{
+  ScreenFilter filter{eps2d, antialiased ? 0.0f : eps2d};
+  if (!(training_focal > 0.0f) || !(focal > 0.0f)) {
+    return filter;
+  }
+  const float ratio = focal / training_focal;
+  const float scaled = eps2d * ratio * ratio;
+  if (ratio > 1.0f) {
+    filter.variance = scaled;
+  }
+  if (!antialiased) {
+    filter.fitted = scaled;
+  }
+  return filter;
 }
 
 // What a projected disc adds to the image, in fully opaque pixels, as

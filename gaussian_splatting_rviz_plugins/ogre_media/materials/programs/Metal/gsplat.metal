@@ -41,7 +41,7 @@ struct GaussianSplatUniforms
     float4 vpsize;
     float fovy;
     float eps2d;
-    float antialiased;
+    float fitted_variance;
     // Dimensions of the splat data texture: width, height, and the
     // reciprocals the GLSL path needs. Only .xy is used here.
     float4 splat_data_size;
@@ -119,11 +119,13 @@ static float3 computeCov2D(
     const metal::float3x3 T = metal::transpose(view3) * J;
     metal::float3x3 cov = metal::transpose(T) * Vrk * T;
 
-    const float detOrig = cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1];
+    const float detFitted = (cov[0][0] + u.fitted_variance) * (cov[1][1] + u.fitted_variance) -
+        cov[0][1] * cov[0][1];
     cov[0][0] += u.eps2d;
     cov[1][1] += u.eps2d;
     const float detBlur = cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1];
-    compensation = metal::sqrt(metal::max(detOrig / detBlur, 0.0));
+    compensation = u.fitted_variance < u.eps2d ?
+        metal::sqrt(metal::max(detFitted / detBlur, 0.0)) : 1.0;
     return float3(cov[0][0], cov[0][1], cov[1][1]);
 }
 
@@ -153,9 +155,9 @@ vertex GaussianSplatOut gsplat_vp(
         splat.position, computeCov3D(splat.scale, splat.quat), u, compensation);
 
     out.color = float4(in.color, splat.opacity);
-    // The compensation factor is only correct for opacities that were
-    // optimised with it applied, so it follows the message's rasterize_mode.
-    out.color.a *= metal::mix(1.0, compensation, u.antialiased);
+    // A filter wider than the opacities allow for spreads the splat over more
+    // pixels; see trainedFilter() in splat_view.hpp.
+    out.color.a *= compensation;
 
     const float alphaCutoff = 1.0 / 255.0;
     if (out.color.a < alphaCutoff) {

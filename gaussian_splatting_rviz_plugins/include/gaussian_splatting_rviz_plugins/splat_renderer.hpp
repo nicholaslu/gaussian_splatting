@@ -173,6 +173,12 @@ private:
   // changes; the draw order never touches it.
   void createSplatDataTexture(std::size_t capacity);
   void writeSplatDataTexture();
+  // The viewport that rasterises the splats: the offscreen target when there is
+  // one, the window otherwise.
+  Ogre::Viewport * rasterViewport() const;
+  // The screen-space filter in pixels of rasterViewport(): the message's, scaled
+  // as Training Focal Length asks.
+  ScreenFilter screenFilter() const;
   void applyShaderParams();
   void writeSortedInstances(const ProjectionParameters & projection);
   void sortIndexBuffer();
@@ -223,6 +229,7 @@ private:
   rviz_common::properties::EnumProperty * precision_property_ = nullptr;
   rviz_common::properties::EnumProperty * upscaling_property_ = nullptr;
   rviz_common::properties::FloatProperty * static_refresh_property_ = nullptr;
+  rviz_common::properties::FloatProperty * training_focal_property_ = nullptr;
   rviz_common::properties::FloatProperty * exposure_property_ = nullptr;
   rviz_common::properties::EnumProperty * tone_mapping_property_ = nullptr;
   // Only where RViz can give the window extended range.
@@ -271,7 +278,7 @@ private:
   Ogre::Matrix4 last_drawn_node_transform_ = Ogre::Matrix4::IDENTITY;
   float last_drawn_sigma_radius_ = -1.0f;
   float last_drawn_eps2d_ = -1.0f;
-  float last_drawn_antialiased_ = -1.0f;
+  float last_drawn_fitted_variance_ = -1.0f;
   std::chrono::steady_clock::time_point last_offscreen_draw_;
   std::deque<std::chrono::steady_clock::time_point> recent_offscreen_draws_;
 
@@ -344,7 +351,7 @@ private:
   // linear value over SDR white, or 0 without extended range.
   Ogre::RenderTarget * extended_range_target_ = nullptr;
   float headroom_ = 0.0f;
-  float antialiased_ = 0.0f;
+  bool antialiased_ = false;
 
   Ogre::Vector3 last_camera_position_ = Ogre::Vector3::ZERO;
   Ogre::Vector3 last_camera_direction_ = Ogre::Vector3::ZERO;
@@ -354,6 +361,7 @@ private:
   unsigned int last_viewport_width_ = 0;
   unsigned int last_viewport_height_ = 0;
   float last_sigma_radius_ = -1.0f;
+  ScreenFilter last_filter_{-1.0f, -1.0f};
   float last_min_screen_radius_ = -1.0f;
   bool last_culling_enabled_ = false;
   bool using_gpu_preparation_ = false;

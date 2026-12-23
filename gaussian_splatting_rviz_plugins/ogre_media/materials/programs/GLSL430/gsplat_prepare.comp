@@ -54,7 +54,7 @@ struct ProjectionParameters
   vec4 viewport_size;
   float fovy;
   float eps2d;
-  float antialiased;
+  float fitted_variance;
   float sigma_radius;
   float min_contribution;
   float near_clip;
@@ -841,11 +841,12 @@ ProjectedInstance projectSplat(SplatRecord splat, vec3 colour)
   float a = dot(t0, sigma * t0);
   float b = dot(t0, sigma * t1);
   float c = dot(t1, sigma * t1);
-  float det_original = a * c - b * b;
+  float det_fitted = (a + q.fitted_variance) * (c + q.fitted_variance) - b * b;
   a += q.eps2d;
   c += q.eps2d;
-  float compensation = sqrt(max(det_original / (a * c - b * b), 0.0));
-  float alpha = splat.position_opacity.w * mix(1.0, compensation, q.antialiased);
+  float compensation = q.fitted_variance < q.eps2d ?
+    sqrt(max(det_fitted / (a * c - b * b), 0.0)) : 1.0;
+  float alpha = splat.position_opacity.w * compensation;
   const float alpha_cutoff = 1.0 / 255.0;
   if (alpha < alpha_cutoff) {
     return result;

@@ -12,7 +12,7 @@ uniform mat4 viewmatrix;
 uniform float fovy;
 uniform vec4 vpsize;
 uniform float eps2d;
-uniform float antialiased;
+uniform float fitted_variance;
 // -1 while drawing into a render texture Ogre flips, as OpenGL render textures
 // are: projmatrix then arrives with y negated, but viewmatrix, from which the
 // ellipse is built, does not.
@@ -98,11 +98,12 @@ vec3 computeCov2D(vec3 position, mat3 Vrk, out float compensation)
 
   mat3 cov = transpose(T) * Vrk * T;
 
-  float det_orig = cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1];
+  float det_fitted = (cov[0][0] + fitted_variance) * (cov[1][1] + fitted_variance) -
+    cov[0][1] * cov[0][1];
   cov[0][0] += eps2d;
   cov[1][1] += eps2d;
   float det_blur = cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1];
-  compensation = sqrt(max(det_orig / det_blur, 0.0));
+  compensation = fitted_variance < eps2d ? sqrt(max(det_fitted / det_blur, 0.0)) : 1.0;
 
   return vec3(cov[0][0], cov[0][1], cov[1][1]);
 }
@@ -135,9 +136,9 @@ void main()
   float compensation;
   vec3 cov = computeCov2D(position, computeCov3D(scale, quat), compensation);
 
-  // The compensation factor is only correct for opacities that were optimised
-  // with it applied, so it follows the message's rasterize_mode.
-  splat_colour.a *= mix(1.0, compensation, antialiased);
+  // A filter wider than the opacities allow for spreads the splat over more
+  // pixels; see trainedFilter() in splat_view.hpp.
+  splat_colour.a *= compensation;
 
   const float alpha_cutoff = 0.00392156862;
   if (splat_colour.a < alpha_cutoff) {

@@ -609,8 +609,8 @@ int main(int argc, char ** argv)
       continue;
     }
     const ViewParameters view = makeView(scene, c.flags, c.far_clip, c.dx, c.dy, c.dz);
-    // Every other case applies the antialiasing compensation.
-    const ProjectionParameters projection = makeProjection(n % 2 ? 1.0f : 0.0f);
+    // The cases take turns with the screen-space filters.
+    const ProjectionParameters projection = makeProjection(kFilters[n % 6]);
     failures += !verify(c.name, context, scene, view, projection);
 
     if (n == 0) {
@@ -742,7 +742,7 @@ int main(int argc, char ** argv)
   } else {
     failures += !verify(
       "splat exactly at the camera", context, scene,
-      makeView(scene, 0, 100, 0.1f, 0.2f, 1.0f), makeProjection(0.0f));
+      makeView(scene, 0, 100, 0.1f, 0.2f, 1.0f), makeProjection(kFilters[0]));
   }
 
   if (context.instances) {
