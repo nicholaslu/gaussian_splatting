@@ -49,8 +49,14 @@ def select_splats(arrays, max_splats=None, stride=1):
     return arrays
 
 
+RASTERIZE_MODES = {
+    "classic": GaussianSplats.RASTERIZE_MODE_CLASSIC,
+    "antialiased": GaussianSplats.RASTERIZE_MODE_ANTIALIASED,
+}
+
+
 def build_message(splat_type, eps2d, means, scales, quats, opacities, sh0, shN,
-                  sh_degree, scale_mult=1.0):
+                  sh_degree, scale_mult=1.0, rasterize_mode="classic"):
     """A GaussianSplats message from definitional parameters.
 
     quats are normalised and in ROS order (x, y, z, w); shN is (N, K-1, 3),
@@ -58,7 +64,7 @@ def build_message(splat_type, eps2d, means, scales, quats, opacities, sh0, shN,
     """
     msg = GaussianSplats()
     msg.type = splat_type
-    msg.rasterize_mode = GaussianSplats.RASTERIZE_MODE_CLASSIC
+    msg.rasterize_mode = RASTERIZE_MODES[rasterize_mode]
     msg.eps2d = eps2d
     msg.sh_degree = sh_degree
 
@@ -82,7 +88,8 @@ def build_message(splat_type, eps2d, means, scales, quats, opacities, sh0, shN,
     return msg
 
 
-def load_3dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
+def load_3dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0,
+                  rasterize_mode="classic"):
     from gsply import plyread
 
     data = plyread(path)
@@ -109,7 +116,7 @@ def load_3dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
     # layout the message wants, so no transpose is needed here.
     msg = build_message(
         GaussianSplats.TYPE_3DGS, 0.3, means, scales, quats, opacities, sh0, shN,
-        int(data.get_sh_degree()), scale_mult)
+        int(data.get_sh_degree()), scale_mult, rasterize_mode)
     return msg, means, opacities
 
 
@@ -218,13 +225,21 @@ def load_2dgs_ply(path, max_splats=None, stride=1, scale_mult=1.0):
     return msg, means, opacities
 
 
-def load_splat_ply(path, max_splats=None, stride=1, scale_mult=1.0):
-    """A 3DGS or 2DGS PLY, told apart by the number of scale properties."""
+def load_splat_ply(path, max_splats=None, stride=1, scale_mult=1.0,
+                   rasterize_mode="classic"):
+    """A 3DGS or 2DGS PLY, told apart by the number of scale properties.
+
+    A PLY does not say how its opacities were trained, so rasterize_mode has to.
+    """
     scales = ply_scale_count(path)
     if scales == 2:
+        if rasterize_mode != "classic":
+            raise ValueError(
+                f"{path}: a 2DGS file has no {rasterize_mode} mode; use "
+                "--rasterize-mode classic")
         return load_2dgs_ply(path, max_splats, stride, scale_mult)
     if scales == 3:
-        return load_3dgs_ply(path, max_splats, stride, scale_mult)
+        return load_3dgs_ply(path, max_splats, stride, scale_mult, rasterize_mode)
     raise ValueError(f"{path}: expected 2 (2DGS) or 3 (3DGS) scale properties, found {scales}")
 
 
@@ -354,13 +369,15 @@ class GaussianPlyPublisher(Node):
             max_splats=args.max_splats,
             stride=args.stride,
             scale_mult=args.scale_mult,
+            rasterize_mode=args.rasterize_mode,
         )
         self.msg.header.frame_id = args.frame_id
 
         count = len(self.msg.means) // 3
         self.get_logger().info(
             f"loaded {count} {'2DGS' if self.msg.type == GaussianSplats.TYPE_2DGS else '3DGS'} "
-            f"splats from {args.ply} (sh_degree={self.msg.sh_degree})")
+            f"splats from {args.ply} (sh_degree={self.msg.sh_degree}, "
+            f"{args.rasterize_mode})")
 
         if args.parent_frame:
             self.publish_static_transform(args)
@@ -467,10 +484,20 @@ def main():
              "lay it flat at z = 0, instead of --rpy and --xyz. Also corrects the "
              "reconstruction's tilt.")
     parser.add_argument("--scale-mult", type=float, default=1.0)
+    parser.add_argument(
+        "--rasterize-mode", choices=sorted(RASTERIZE_MODES), default="classic",
+        help="How the scene was trained, which the PLY does not record. antialiased "
+             "is for training that lowers a splat's opacity as the pixel filter "
+             "widens it: gsplat's --antialiased, or Mip-Splatting. Naming the wrong "
+             "one draws the splats too faint or too heavy. 2DGS has only classic.")
     args = parser.parse_args()
 
     rclpy.init()
-    node = GaussianPlyPublisher(args)
+    try:
+        node = GaussianPlyPublisher(args)
+    except ValueError as error:
+        rclpy.shutdown()
+        parser.exit(1, f"{parser.prog}: error: {error}\n")
     rclpy.spin(node)
     node.destroy_node()
     rclpy.shutdown()

@@ -96,6 +96,7 @@ Instead `--parent-frame` publishes a static transform from that frame to
 | Option | Default | |
 | --- | --- | --- |
 | `--topic` | `/gaussian_splats` | |
+| `--rasterize-mode` | `classic` | `antialiased` for a scene trained that way (gsplat's `--antialiased`, Mip-Splatting); the file does not say. 2DGS has only `classic` |
 | `--frame-id` | `map` | Frame of the splats |
 | `--parent-frame` | none | Publish a static transform from this frame to `--frame-id` |
 | `--align-ground` | off | Fit the scene's dominant plane and lay it flat at z = 0 |
