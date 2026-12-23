@@ -78,6 +78,10 @@ constexpr const char * kDepthMaterialScheme = "GaussianDepthOnly";
 // them on top of the opaque scene, which is where an alpha blended cloud
 // belongs anyway.
 constexpr Ogre::uint8 kSplatRenderQueue = Ogre::RENDER_QUEUE_MAIN + 1;
+// Splats with an offscreen target are in a queue apart from those another
+// display draws straight into the window, which stay visible while the offscreen
+// passes run: they would be drawn into this display's target as well.
+constexpr Ogre::uint8 kOffscreenSplatRenderQueue = kSplatRenderQueue + 1;
 
 // ViewParameters carries the frustum planes in Ogre's order.
 static_assert(kFrustumPlaneFar == Ogre::FRUSTUM_PLANE_FAR, "frustum plane order");
@@ -891,6 +895,8 @@ void SplatRenderer::applyColorConversion()
     if (range.active && wanted) {
       headroom_ = std::max(1.0f, range.headroom);
     }
+  } else {
+    setExtendedRangeTarget(nullptr);
   }
 #endif
 
@@ -1383,7 +1389,8 @@ bool SplatRenderer::allocateMesh(std::size_t capacity)
     surfels_ ? surfel_material_ : gpu_projected_ ? projected_material_ : material_);
   renderable_->setBoundingBox(Ogre::AxisAlignedBox::BOX_INFINITE);
   renderable_->setVisible(!splat_texture_);
-  renderable_->setRenderQueueGroup(kSplatRenderQueue);
+  renderable_->setRenderQueueGroup(
+    splat_texture_ ? kOffscreenSplatRenderQueue : kSplatRenderQueue);
   splat_node_->attachObject(renderable_.get());
   capacity_ = capacity;
 
@@ -2527,14 +2534,16 @@ void SplatRenderer::preViewportUpdate(const Ogre::RenderTargetViewportEvent & ev
     depth_scheme_resolver_->beginFrame();
   }
 
-  // The depth pass renders every queue except the hidden splat entity. The
-  // colour pass renders only splats, preserving the depth written above.
+  // The depth pass renders every queue except splats, which write no depth and
+  // have no vertex positions for the depth material. The colour pass renders
+  // only this display's splats, preserving the depth written above.
   scene_manager_->clearSpecialCaseRenderQueues();
   if (is_splat_pass) {
     scene_manager_->setSpecialCaseRenderQueueMode(Ogre::SceneManager::SCRQM_INCLUDE);
-    scene_manager_->addSpecialCaseRenderQueue(kSplatRenderQueue);
+    scene_manager_->addSpecialCaseRenderQueue(kOffscreenSplatRenderQueue);
   } else {
     scene_manager_->setSpecialCaseRenderQueueMode(Ogre::SceneManager::SCRQM_EXCLUDE);
+    scene_manager_->addSpecialCaseRenderQueue(kSplatRenderQueue);
   }
 }
 
@@ -2601,6 +2610,7 @@ void SplatRenderer::destroyRenderTarget()
   }
   if (renderable_) {
     renderable_->setVisible(true);
+    renderable_->setRenderQueueGroup(kSplatRenderQueue);
   }
 }
 
@@ -2633,7 +2643,14 @@ void SplatRenderer::updateRenderTarget()
     usesMetalRenderSystem() && color_encoding_ != kColorEncodingLinear;
   Ogre::Viewport * main_viewport = mainViewport();
 
-  if (!(offscreen_property_->getBool() || convert) || !main_viewport) {
+  // A window with extended range, whichever display asked for it, does not clamp
+  // what is drawn into it as an 8-bit one does; the composite does.
+  bool window_extended = false;
+#ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
+  window_extended = main_viewport &&
+    rviz_rendering::getExtendedDynamicRange(main_viewport->getTarget()).active;
+#endif
+  if (!(offscreen_property_->getBool() || convert || window_extended) || !main_viewport) {
     if (splat_texture_) {
       destroyRenderTarget();
     }
@@ -2712,6 +2729,9 @@ void SplatRenderer::updateRenderTarget()
   rtt_viewport_->setOverlaysEnabled(false);
   rtt_viewport_->setShadowsEnabled(false);
   target->addListener(this);
+  if (renderable_) {
+    renderable_->setRenderQueueGroup(kOffscreenSplatRenderQueue);
+  }
   // MetalRenderTexture's constructor leaves mActive false and never clears it
   // (OgreMetalRenderTexture.mm), so RenderSystem::_updateAllRenderTargets()
   // skips the target and it is never drawn. The GL render textures leave the
