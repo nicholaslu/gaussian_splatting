@@ -27,6 +27,7 @@
 #include "gaussian_splatting_rviz_plugins/chunk_layout.hpp"
 #include "gaussian_splatting_rviz_plugins/color_conversion.hpp"
 #include "gaussian_splatting_rviz_plugins/splat_view.hpp"
+#include "rviz_common/properties/property.hpp"
 #include "rviz_common/properties/status_property.hpp"
 
 namespace Ogre
@@ -195,6 +196,9 @@ private:
   void applyColorConversion();
   void setExtendedRangeTarget(Ogre::RenderTarget * target);
   void updateColorStatus();
+  // Hides the settings that do nothing for the splats shown. Hidden ones keep
+  // their value, and are saved and loaded like the others.
+  void updateSettingVisibility();
   void destroyRenderTarget();
   void setSplatsVisible(bool visible);
   // Decides whether this frame redraws the offscreen splat image or reuses the
@@ -222,7 +226,7 @@ private:
   rviz_common::properties::FloatProperty * sigma_radius_property_ = nullptr;
   rviz_common::properties::BoolProperty * culling_property_ = nullptr;
   rviz_common::properties::BoolProperty * incremental_property_ = nullptr;
-  rviz_common::properties::EnumProperty * colour_refresh_property_ = nullptr;
+  rviz_common::properties::EnumProperty * color_update_property_ = nullptr;
   rviz_common::properties::FloatProperty * min_screen_radius_property_ = nullptr;
   rviz_common::properties::FloatProperty * min_contribution_property_ = nullptr;
   rviz_common::properties::FloatProperty * render_scale_property_ = nullptr;
@@ -231,6 +235,8 @@ private:
   rviz_common::properties::EnumProperty * upscaling_property_ = nullptr;
   rviz_common::properties::FloatProperty * static_refresh_property_ = nullptr;
   rviz_common::properties::FloatProperty * training_focal_property_ = nullptr;
+  // The group of the three below.
+  rviz_common::properties::Property * hdr_property_ = nullptr;
   rviz_common::properties::FloatProperty * exposure_property_ = nullptr;
   rviz_common::properties::EnumProperty * tone_mapping_property_ = nullptr;
   // Only where RViz can give the window extended range.
@@ -277,7 +283,7 @@ private:
   bool rtt_half_ = false;
 
   // Offscreen image reuse. The image is redrawn when anything it depends on
-  // changes, and otherwise only every Static Refresh Interval, which is what
+  // changes, and otherwise only every Idle Update Interval, which is what
   // picks up other displays moving relative to the splats.
   bool offscreen_image_dirty_ = true;
   Ogre::Matrix4 last_drawn_view_ = Ogre::Matrix4::IDENTITY;

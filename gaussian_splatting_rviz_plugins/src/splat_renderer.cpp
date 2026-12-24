@@ -48,6 +48,7 @@
 #include "rviz_common/frame_manager_iface.hpp"
 #include "rviz_common/view_controller.hpp"
 #include "rviz_common/render_panel.hpp"
+#include "rviz_common/config.hpp"
 #include "rviz_common/properties/bool_property.hpp"
 #include "rviz_common/properties/enum_property.hpp"
 #include "rviz_common/properties/float_property.hpp"
@@ -563,186 +564,141 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
   mesh_name_ = "GaussianSplattingRvizMesh_" + suffix;
   material_name_ = std::string(kMaterialName) + "_" + suffix;
 
-  sigma_radius_property_ = new rviz_common::properties::FloatProperty(
-    "Sigma Radius", 3.0f,
-    "Extent of the rasterised quad in standard deviations. Fill rate scales "
-    "with the square of this value, so lowering it is the cheapest way to "
-    "trade accuracy for speed: 3.0 matches the reference rasteriser, 2.5 "
-    "truncates the Gaussian at 4% of its peak, and 2.0 at 13% while costing "
-    "2.25x fewer fragments.",
-    display_);
-  sigma_radius_property_->setMin(0.5f);
-  sigma_radius_property_->setMax(4.0f);
+  using rviz_common::properties::BoolProperty;
+  using rviz_common::properties::EnumProperty;
+  using rviz_common::properties::FloatProperty;
+  using rviz_common::properties::Property;
 
-  culling_property_ = new rviz_common::properties::BoolProperty(
-    "Visibility Culling", true,
-    "Skip splats whose conservative 3D extent is fully outside the camera "
-    "frustum, plus splats below the optional screen-size threshold. This also "
-    "reduces the set that must be sorted and uploaded each time the camera moves.",
-    display_);
-
-  incremental_property_ = new rviz_common::properties::BoolProperty(
-    "Incremental Preparation", true,
-    "While the camera moves, draw every frame from the last complete draw order, "
-    "projected for the current camera, and build the next order over five "
-    "frames: culling, each half of the colour, and each half of the depth sort. "
-    "The draw order lags the camera by four to eight frames, and splats just "
-    "beyond the view's edge are kept so that turning does not uncover gaps; the "
-    "first frame the camera stands still is prepared exactly. With the full "
-    "Garden scene, preparation fell from 27-29 ms to at most 10 ms a frame on an "
-    "Apple M3, and from 5.9 ms to at most 2.5 ms on an RTX 4090, without Colour "
-    "Refresh. GPU preparation only.",
-    display_);
-  incremental_property_->setDisableChildrenIfFalse(true);
-
-  colour_refresh_property_ = new rviz_common::properties::EnumProperty(
-    "Colour Refresh", "Half per frame",
-    "How the view-dependent colour of the splats follows a moving camera during "
-    "incremental preparation. Off keeps the colours an order was built with, so "
-    "they lag with the order and change in a step, most visibly on specular "
-    "highlights, each time a new order takes over. Every frame evaluates every "
-    "visible splat's spherical harmonics again for the current camera; half per "
-    "frame does half of them in turn, so a colour is at most a frame old, for "
-    "half the cost. On an Apple M3 with the full Garden scene, refreshing every "
-    "colour costs about as much as the colour step of a build.",
-    incremental_property_);
-  colour_refresh_property_->addOption("Off", 0);
-  colour_refresh_property_->addOption("Half per frame", 2);
-  colour_refresh_property_->addOption("Every frame", 1);
-
-  min_screen_radius_property_ = new rviz_common::properties::FloatProperty(
-    "Minimum Screen Radius", 0.0f,
-    "Cull splats whose conservative visible radius is smaller than this many "
-    "pixels. Zero preserves every in-frustum splat. Values around 0.5-1.0 can "
-    "reduce distant detail and overdraw in large scenes.",
-    culling_property_);
-  min_screen_radius_property_->setMin(0.0f);
-  min_screen_radius_property_->setMax(8.0f);
-
-  min_contribution_property_ = new rviz_common::properties::FloatProperty(
-    "Minimum Contribution", 0.0f,
-    "Skip splats whose whole footprint adds up to less than this many fully "
-    "opaque pixels: opacity integrated over the projected Gaussian, occlusion "
-    "ignored. Zero draws every splat. Many splats of a trained scene are faint "
-    "and a few pixels across; on the full Garden scene at 2940x1905 an Apple M3 "
-    "drew the splats about 10% faster at 0.1, with 1% of pixels more than two "
-    "steps off, and about 18% faster at 0.25, with 4% (the error 8-bit blending "
-    "used to make). Higher values thin fine detail and darken slightly. Close "
-    "views gain little, since their cost is large splats. Checked every frame "
-    "against the current projection; for 3D splats, GPU preparation only.",
-    culling_property_);
-  min_contribution_property_->setMin(0.0f);
-  min_contribution_property_->setMax(4.0f);
-
-  render_scale_property_ = new rviz_common::properties::FloatProperty(
+  // What each setting costs and gains, with measurements, is in
+  // docs/display_settings.md.
+  render_scale_property_ = new FloatProperty(
     "Render Scale", 1.0f,
-    "Fraction of the viewport resolution the splats are rasterised at. Fill "
-    "rate scales with the square of this value, so 0.5 costs a quarter of the "
-    "fragments in exchange for softer splats. Only the splats are affected; "
-    "every other display stays sharp. 1.0 is a 1:1 composite and loses "
-    "nothing.",
+    "Resolution of the splats relative to the window. Lower is faster but softer.",
     display_);
   render_scale_property_->setMin(0.25f);
   render_scale_property_->setMax(1.0f);
 
-  antialiasing_property_ = new rviz_common::properties::EnumProperty(
-    "Antialiasing", "Off",
-    "Multisampling for the offscreen target. It changes nothing inside or at the "
-    "soft edge of a splat, which has no geometric edge; what it smooths is the "
-    "boundary where another display - a robot model, a marker, the grid - "
-    "occludes the splats, which is otherwise as jagged as the target's pixels. "
-    "It multiplies the splats' fill cost by about the sample count, so leave it "
-    "Off unless that boundary matters.",
+  upscaling_property_ = new EnumProperty(
+    "Upscaling", "MetalFX",
+    "How to enlarge the splats when Render Scale is below 1. MetalFX is sharper than "
+    "Bilinear.",
+    render_scale_property_);
+  upscaling_property_->addOption("Bilinear", 0);
+  upscaling_property_->addOption("MetalFX", 1);
+
+  training_focal_property_ = new FloatProperty(
+    "Training Focal Length", 0.0f,
+    "Focal length of the training images, in pixels. Keeps splats from looking too thin "
+    "or too thick at other resolutions. 0 turns this off.",
     display_);
+  training_focal_property_->setMin(0.0f);
+
+  // Shown while the splats have HDR colors; see updateSettingVisibility().
+  hdr_property_ = new Property(
+    "HDR", QVariant(), "Settings for splats with high dynamic range colors.", display_);
+  hdr_property_->hide();
+
+  exposure_property_ = new FloatProperty(
+    "Exposure", 0.0f,
+    "Brightness, in stops. +1 is twice as bright, -1 is half.",
+    hdr_property_);
+  exposure_property_->setMin(-16.0f);
+  exposure_property_->setMax(16.0f);
+
+  tone_mapping_property_ = new EnumProperty(
+    "Tone Mapping", "Smooth",
+    "How to show highlights that are too bright for the screen. Smooth fades them to "
+    "white, Clip cuts them off.",
+    hdr_property_);
+  tone_mapping_property_->addOption("Smooth", 1);
+  tone_mapping_property_->addOption("Clip", 0);
+
+#ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
+  hdr_output_property_ = new BoolProperty(
+    "HDR Output", true,
+    "Show highlights brighter than white on screens that support it.",
+    hdr_property_);
+#endif
+
+  auto * advanced = new Property(
+    "Advanced", QVariant(), "Settings that rarely need changing.", display_);
+
+  sigma_radius_property_ = new FloatProperty(
+    "Splat Cutoff", 3.0f,
+    "How far from its center to draw each splat, in standard deviations. Lower is faster "
+    "but trims soft edges.",
+    advanced);
+  sigma_radius_property_->setMin(0.5f);
+  sigma_radius_property_->setMax(4.0f);
+
+  culling_property_ = new BoolProperty(
+    "Skip Unseen Splats", true,
+    "Skip splats outside the view. Leave this on unless splats disappear at the edges.",
+    advanced);
+  culling_property_->setDisableChildrenIfFalse(true);
+
+  min_screen_radius_property_ = new FloatProperty(
+    "Skip Small Splats", 0.0f,
+    "Skip splats with a radius below this many pixels. 0 skips none.",
+    culling_property_);
+  min_screen_radius_property_->setMin(0.0f);
+  min_screen_radius_property_->setMax(8.0f);
+
+  min_contribution_property_ = new FloatProperty(
+    "Skip Faint Splats", 0.0f,
+    "Skip splats that add little to the image. Higher is faster but loses fine detail. "
+    "0 skips none.",
+    culling_property_);
+  min_contribution_property_->setMin(0.0f);
+  min_contribution_property_->setMax(4.0f);
+
+  incremental_property_ = new BoolProperty(
+    "Smooth Camera Motion", true,
+    "Spread the sorting of splats over several frames while the camera moves. Smoother, "
+    "but some splats may briefly be drawn in the wrong order.",
+    advanced);
+  incremental_property_->setDisableChildrenIfFalse(true);
+
+  color_update_property_ = new EnumProperty(
+    "Update Colors", "Every Other Frame",
+    "How often reflections and other view-dependent colors update while the camera moves.",
+    incremental_property_);
+  color_update_property_->addOption("Every Frame", 1);
+  color_update_property_->addOption("Every Other Frame", 2);
+  color_update_property_->addOption("After Sorting", 0);
+
+  antialiasing_property_ = new EnumProperty(
+    "Edge Antialiasing", "Off",
+    "Smooth the edges where other displays cover the splats. Higher is slower.",
+    advanced);
   antialiasing_property_->addOption("Off", 1);
   antialiasing_property_->addOption("2x MSAA", 2);
   antialiasing_property_->addOption("4x MSAA", 4);
 
-  precision_property_ = new rviz_common::properties::EnumProperty(
-    "Precision", "Half float",
-    "Colour format of the offscreen target. A pixel blends dozens of splats, and "
-    "an 8-bit target rounds after every one: layers too faint to move the value "
-    "by half a step are lost, and highlights brighter than white are clipped "
-    "before the splats in front of them dim them, where the reference "
-    "rasteriser clips once at the end. Half float keeps both, and matches "
-    "float accumulation to within 0.01% of pixels on the Garden scene, "
-    "against 1-40% of pixels more than two steps off at 8 bits. It doubles the "
-    "target's memory. On Apple GPUs, which blend in tile memory, it measured "
-    "no slower; on an RTX 4090 it added 0.3-2.7 ms a frame.",
-    display_);
+  precision_property_ = new EnumProperty(
+    "Color Precision", "16-bit",
+    "16-bit keeps faint layers and bright highlights. 8-bit uses less memory.",
+    advanced);
   precision_property_->addOption("8-bit", 1);
-  precision_property_->addOption("Half float", 2);
+  precision_property_->addOption("16-bit", 2);
 
-  upscaling_property_ = new rviz_common::properties::EnumProperty(
-    "Upscaling", "MetalFX",
-    "How a target drawn below full resolution (Render Scale under 1.0) is "
-    "enlarged onto the window. Bilinear filters it; MetalFX runs Apple's "
-    "spatial upscaler on its colour, which keeps edges and fine detail sharper, "
-    "for about 1.5 ms a frame on an Apple M3 upscaling to 2876x1524. MetalFX "
-    "needs the Metal render system and falls back to bilinear elsewhere.",
-    display_);
-  upscaling_property_->addOption("Bilinear", 0);
-  upscaling_property_->addOption("MetalFX", 1);
-
-  static_refresh_property_ = new rviz_common::properties::FloatProperty(
-    "Static Refresh Interval", 0.5f,
-    "While the camera, the splats and this display's settings stay unchanged, the "
-    "offscreen splat image is reused rather than rasterised again, which leaves the "
-    "GPU nearly idle and keeps a fanless machine from throttling. Any such change "
-    "redraws it on the same frame.\n\n"
-    "Other displays moving in front of or behind the splats cannot be detected, so "
-    "their occlusion of the splats is only refreshed every this many seconds. 0 "
-    "redraws every frame.",
-    display_);
+  static_refresh_property_ = new FloatProperty(
+    "Idle Update Interval", 0.5f,
+    "Seconds between redraws while the view is still. Longer saves power, but the splats "
+    "react later to other moving displays. 0 redraws every frame.",
+    advanced);
   static_refresh_property_->setMin(0.0f);
   static_refresh_property_->setMax(10.0f);
 
-  training_focal_property_ = new rviz_common::properties::FloatProperty(
-    "Training Focal Length", 0.0f,
-    "Focal length of the images the splats were trained on, in pixels of those "
-    "images: fy in COLMAP's cameras or in cameras.json, divided by the factor the "
-    "images were shrunk by for training. 0 turns this off.\n\n"
-    "Training blurs every splat by a fixed part of a pixel, and fits the splats "
-    "with that blur. In a window with finer pixels than the training images, which "
-    "a high-density screen easily has, the same blur is too small: splats come out "
-    "thin, lines break up and the picture darkens. In one with coarser pixels it "
-    "is too large, and splats grow over each other. With the focal length known, "
-    "splats keep the size and weight they were trained with. This adds no detail "
-    "the training images did not have.\n\n"
-    "It has no effect in an orthographic view, and on 2D Gaussian splats only "
-    "where the window's pixels are the finer ones.",
-    display_);
-  training_focal_property_->setMin(0.0f);
-
-  exposure_property_ = new rviz_common::properties::FloatProperty(
-    "Exposure", 0.0f,
-    "Brightness of HDR splats (color_encoding PQ, HLG or linear), in stops: +1 "
-    "doubles the light, -1 halves it. At 0 the message's reference white is shown "
-    "as the window's white. Lower it to see into highlights, raise it to see into "
-    "shadows. sRGB splats are not affected.",
-    display_);
-  exposure_property_->setMin(-16.0f);
-  exposure_property_->setMax(16.0f);
-
-  tone_mapping_property_ = new rviz_common::properties::EnumProperty(
-    "Tone Mapping", "Shoulder",
-    "What happens to HDR splats brighter than the window can show. Shoulder "
-    "leaves light below 80% of the window's maximum alone and rolls off what is "
-    "above it, fading bright colors towards white; Clip cuts each channel off at "
-    "the maximum. sRGB splats are not affected.",
-    display_);
-  tone_mapping_property_->addOption("Shoulder", 1);
-  tone_mapping_property_->addOption("Clip", 0);
-
-#ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
-  hdr_output_property_ = new rviz_common::properties::BoolProperty(
-    "HDR Output", true,
-    "Show HDR splats brighter than white where the screen can, by switching the "
-    "window to extended dynamic range while they are displayed. How much brighter "
-    "depends on the screen and falls as its brightness is turned up. Without it, "
-    "or on a screen that cannot, they are tone mapped to white.",
-    display_);
-#endif
+  // rviz_common 14.1.19 hides a row only if the property has a parent as a
+  // QObject, which it never gives one. The property tree still owns them: a
+  // property deletes those under it before QObject would.
+  const auto make_hideable = [](Property * property) {
+      static_cast<QObject *>(property)->setParent(property->getParent());
+    };
+  make_hideable(upscaling_property_);
+  make_hideable(hdr_property_);
+  make_hideable(precision_property_);
 }
 
 SplatRenderer::~SplatRenderer()
@@ -790,6 +746,7 @@ void SplatRenderer::initialize(
   scene_manager_ = scene_manager;
   force_direct_ = std::getenv("GSPLAT_DIRECT_RENDERING") != nullptr;
 
+  upscaling_property_->setHidden(!usesMetalRenderSystem());
   registerOgreResources();
   if (projected_material_ && !std::getenv("GSPLAT_DISABLE_GPU_PREPARATION")) {
     const std::string shader_root =
@@ -956,6 +913,17 @@ void SplatRenderer::updateColorStatus()
   setStatus(rviz_common::properties::StatusProperty::Ok, "Color", text);
 }
 
+void SplatRenderer::updateSettingVisibility()
+{
+  // An unknown encoding is drawn as sRGB. Without splats there is nothing for
+  // these to act on either.
+  hdr_property_->setHidden(
+    !renderable_ || color_encoding_ == kColorEncodingSrgb || color_encoding_ > kColorEncodingHlg);
+  // Such colors are always blended at 16 bits; see updateRenderTarget().
+  precision_property_->setHidden(
+    renderable_ && needsColorConversion(color_encoding_, color_primaries_));
+}
+
 // 1234567 as "1,234,567".
 static QString grouped(std::size_t number)
 {
@@ -970,6 +938,7 @@ static QString grouped(std::size_t number)
 void SplatRenderer::update()
 {
   updateRenderTarget();
+  updateSettingVisibility();
   updateColorStatus();
   if (splat_texture_) {
     setStatus(
@@ -2249,7 +2218,7 @@ void SplatRenderer::sortIndexBuffer()
 
   if (gpu_view_preparation_) {
     const auto colour_parts =
-      static_cast<std::uint32_t>(std::max(0, colour_refresh_property_->getOptionInt()));
+      static_cast<std::uint32_t>(std::max(0, color_update_property_->getOptionInt()));
     if (gpu_view_preparation_->encode(parameters, projection, incremental, colour_parts)) {
       // An order culled wider than the view is replaced once the camera stops.
       order_exact_ = !moving;
@@ -2675,12 +2644,12 @@ void SplatRenderer::updateRenderTarget()
   // validation aborts the draw. See CMakeLists.txt.
   if (samples > 1 && usesMetalRenderSystem()) {
     setStatus(
-      rviz_common::properties::StatusProperty::Warn, "Antialiasing",
+      rviz_common::properties::StatusProperty::Warn, "Edge Antialiasing",
       "this build of Ogre's Metal render system cannot sample a multisampled "
       "target; drawing without MSAA");
     samples = 1;
   } else {
-    deleteStatus("Antialiasing");
+    deleteStatus("Edge Antialiasing");
   }
 #endif
   // Colors are converted after blending, so splats that need it have to be

@@ -585,7 +585,7 @@ inline float surfelContribution(float alpha, const float * transform, float eps2
 // Departures from the reference, all deliberate and in
 // docs/2dgs_rendering.md: the near distance is the camera's rather than a
 // fixed 0.2; the box reaches as far as alpha can reach the cutoff, out to
-// Sigma Radius, instead of three standard deviations rounded out to 16-pixel
+// Splat Cutoff, instead of three standard deviations rounded out to 16-pixel
 // tiles; and a disc whose ellipse reaches the plane through the camera gets
 // the whole viewport rather than the reference's collapsed box.
 inline bool projectSurfel(
