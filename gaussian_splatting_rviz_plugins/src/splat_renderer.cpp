@@ -825,6 +825,10 @@ void SplatRenderer::initialize(
   context_ = context;
   scene_manager_ = scene_manager;
   force_direct_ = std::getenv("GSPLAT_DIRECT_RENDERING") != nullptr;
+  // As the backends read it, GSPLAT_PROFILE_GPU=0 is off.
+  const char * const profile_gpu = std::getenv("GSPLAT_PROFILE_GPU");
+  diagnostics_ = (profile_gpu && std::strcmp(profile_gpu, "0") != 0) ||
+    std::getenv("GSPLAT_PROFILE_CPU");
 
   upscaling_property_->setHidden(!usesMetalRenderSystem());
   registerOgreResources();
@@ -845,10 +849,6 @@ void SplatRenderer::initialize(
         rclcpp::get_logger("gaussian_splatting_rviz_plugins"),
         "GPU view preparation unavailable: %s; using CPU fallback", error.c_str());
       gpu_view_preparation_.reset();
-    } else {
-      setStatus(
-        rviz_common::properties::StatusProperty::Ok, "GPU preparation",
-        QString("%1 compute pipelines loaded").arg(gpu_view_preparation_->backendName()));
     }
   }
   depth_scheme_resolver_ = std::make_unique<DepthSchemeResolver>(mesh_name_);
@@ -968,7 +968,7 @@ void SplatRenderer::applyColorConversion()
 void SplatRenderer::updateColorStatus()
 {
   if (!renderable_ || (color_encoding_ == kColorEncodingSrgb &&
-    color_primaries_ == kColorPrimariesBt709))
+    (color_primaries_ <= kColorPrimariesBt2020)))
   {
     deleteStatus("Color");
     return;
@@ -982,15 +982,12 @@ void SplatRenderer::updateColorStatus()
       "as sRGB or BT.709.").arg(color_encoding_).arg(color_primaries_));
     return;
   }
-  QString text = QString("%1 with %2 primaries")
-    .arg(encodings[color_encoding_]).arg(primaries[color_primaries_]);
-  if (color_encoding_ != kColorEncodingSrgb) {
-    text += QString(", reference white %1 nit; ").arg(reference_white_nits_);
-    text += headroom_ > 0.0f ?
-      QString("shown up to %1x white").arg(headroom_, 0, 'f', 2) :
-      QString("tone mapped to SDR");
-  }
-  setStatus(rviz_common::properties::StatusProperty::Ok, "Color", text);
+  setStatus(
+    rviz_common::properties::StatusProperty::Ok, "Color",
+    QString("HDR (%1, %2), %3").arg(encodings[color_encoding_]).arg(primaries[color_primaries_])
+    .arg(
+      headroom_ > 0.0f ? QString("shown up to %1x white").arg(headroom_, 0, 'f', 1) :
+      QString("tone mapped to SDR")));
 }
 
 void SplatRenderer::updateSettingVisibility()
@@ -1020,6 +1017,41 @@ void SplatRenderer::update()
   updateRenderTarget();
   updateSettingVisibility();
   updateColorStatus();
+  applyShaderParams();
+  // Preparation and the redraw decision run from frameStarted(); the statuses
+  // report the previous frame's, which is as current as they can be here.
+  if (renderable_) {
+    // Refreshed every frame, moving or not, because the GPU's count arrives
+    // from a completion handler after the frame that prepared it.
+    bool counted = true;
+    if (using_gpu_preparation_ && gpu_view_preparation_) {
+      // The draw itself takes its instance count from the GPU-written indirect
+      // arguments; this keeps Ogre's statistics right, and bounds a draw that
+      // somehow missed the indirect buffer by the last reported count rather
+      // than every splat.
+      const std::int64_t visible = gpu_view_preparation_->lastVisibleCount();
+      counted = visible >= 0;
+      visible_splat_count_ = counted ? static_cast<std::size_t>(visible) : 0u;
+      // Without GPU-driven counts the backend keeps every slot valid instead,
+      // and a count from frames ago would cut off splats that became visible.
+      renderable_->setInstanceCount(
+        gpu_view_preparation_->drawsEveryInstance() ? splat_count_ : visible_splat_count_);
+    }
+    const QString total = grouped(splat_count_);
+    setStatus(
+      rviz_common::properties::StatusProperty::Ok, "Splats",
+      counted ? QString("%1 of %2 visible").arg(grouped(visible_splat_count_)).arg(total) :
+      total);
+  } else {
+    deleteStatus("Splats");
+  }
+  if (diagnostics_) {
+    updateDiagnostics();
+  }
+}
+
+void SplatRenderer::updateDiagnostics()
+{
   if (splat_texture_) {
     setStatus(
       rviz_common::properties::StatusProperty::Ok, "Offscreen",
@@ -1041,80 +1073,53 @@ void SplatRenderer::update()
     deleteStatus("Offscreen");
     deleteStatus("Depth materials");
   }
-  applyShaderParams();
-  // Preparation and the redraw decision run from frameStarted(); the statuses
-  // below report the previous frame's, which is as current as they can be here.
-  if (renderable_) {
-    if (using_gpu_preparation_ && gpu_view_preparation_) {
-      // Refreshed every frame, moving or not, because the count arrives from a
-      // completion handler after the frame that prepared it. The draw itself
-      // takes its instance count from the GPU-written indirect arguments; this
-      // keeps Ogre's statistics right, and bounds a draw that somehow missed
-      // the indirect buffer by the last reported count rather than every splat.
-      const std::int64_t visible = gpu_view_preparation_->lastVisibleCount();
-      visible_splat_count_ = visible > 0 ? static_cast<std::size_t>(visible) : 0u;
-      // Without GPU-driven counts the backend keeps every slot valid instead,
-      // and a count from frames ago would cut off splats that became visible.
-      renderable_->setInstanceCount(
-        gpu_view_preparation_->drawsEveryInstance() ? splat_count_ : visible_splat_count_);
-      setStatus(
-        rviz_common::properties::StatusProperty::Ok, "Visible splats",
-        visible < 0 ?
-        QString("pending / %1 instances (GPU)").arg(splat_count_) :
-        QString("%1 / %2 instances (GPU, as of the last finished frame)")
-        .arg(visible).arg(splat_count_));
-      if (gpu_view_preparation_->profiling()) {
-        const GpuViewPreparation::StageTimes times = gpu_view_preparation_->lastStageTimes();
-        setStatus(
-          rviz_common::properties::StatusProperty::Ok, "GPU preparation",
-          QString(
-            "GPU cull+compact %1, shade+project %2, sort %3, gather %4 ms "
-            "(GSPLAT_PROFILE_GPU: stages run synchronously)")
-          .arg(times.cull_ms, 0, 'f', 2)
-          .arg(times.shade_ms, 0, 'f', 2)
-          .arg(times.sort_ms, 0, 'f', 2)
-          .arg(times.gather_ms, 0, 'f', 2));
-      } else {
-        setStatus(
-          rviz_common::properties::StatusProperty::Ok, "GPU preparation",
-          QString("%1 queued in %2 ms CPU time; set GSPLAT_PROFILE_GPU to time supported backends")
-          .arg(gpu_view_preparation_->backendName()).arg(last_sort_ms_, 0, 'f', 3));
-      }
-      deleteStatus("CPU preparation");
-      deleteStatus("CPU view stages");
-    } else {
-      setStatus(
-        rviz_common::properties::StatusProperty::Ok, "Visible splats",
-        QString("%1 / %2 instances").arg(visible_splat_count_).arg(splat_count_));
-      setStatus(
-        rviz_common::properties::StatusProperty::Ok, "CPU preparation",
-        QString("message upload %1 ms, view total %2 ms")
-        .arg(last_upload_ms_, 0, 'f', 2)
-        .arg(last_sort_ms_, 0, 'f', 2));
-      setStatus(
-        rviz_common::properties::StatusProperty::Ok, "CPU view stages",
-        QString("setup %1, cull/SH %2, merge %3, radix %4, gather %5, instance upload %6 ms")
-        .arg(last_setup_ms_, 0, 'f', 2)
-        .arg(last_cull_sh_ms_, 0, 'f', 2)
-        .arg(last_merge_ms_, 0, 'f', 2)
-        .arg(last_radix_ms_, 0, 'f', 2)
-        .arg(last_gather_ms_, 0, 'f', 2)
-        .arg(last_instance_upload_ms_, 0, 'f', 2));
-    }
-  } else {
-    deleteStatus("Visible splats");
+  if (!renderable_) {
     deleteStatus("CPU preparation");
     deleteStatus("CPU view stages");
-  }
-  if (renderable_) {
-    setStatus(
-      rviz_common::properties::StatusProperty::Ok, "Buffers",
-      QString("%1 primitives in %2 chunk%3, room for %4")
-      .arg(splat_count_).arg(layout_.chunks()).arg(layout_.chunks() == 1 ? "" : "s")
-      .arg(capacity_));
-  } else {
     deleteStatus("Buffers");
+    return;
   }
+  if (using_gpu_preparation_ && gpu_view_preparation_) {
+    if (gpu_view_preparation_->profiling()) {
+      const GpuViewPreparation::StageTimes times = gpu_view_preparation_->lastStageTimes();
+      setStatus(
+        rviz_common::properties::StatusProperty::Ok, "GPU preparation",
+        QString(
+          "GPU cull+compact %1, shade+project %2, sort %3, gather %4 ms "
+          "(GSPLAT_PROFILE_GPU: stages run synchronously)")
+        .arg(times.cull_ms, 0, 'f', 2)
+        .arg(times.shade_ms, 0, 'f', 2)
+        .arg(times.sort_ms, 0, 'f', 2)
+        .arg(times.gather_ms, 0, 'f', 2));
+    } else {
+      setStatus(
+        rviz_common::properties::StatusProperty::Ok, "GPU preparation",
+        QString("%1 queued in %2 ms CPU time; set GSPLAT_PROFILE_GPU to time supported backends")
+        .arg(gpu_view_preparation_->backendName()).arg(last_sort_ms_, 0, 'f', 3));
+    }
+    deleteStatus("CPU preparation");
+    deleteStatus("CPU view stages");
+  } else {
+    setStatus(
+      rviz_common::properties::StatusProperty::Ok, "CPU preparation",
+      QString("message upload %1 ms, view total %2 ms")
+      .arg(last_upload_ms_, 0, 'f', 2)
+      .arg(last_sort_ms_, 0, 'f', 2));
+    setStatus(
+      rviz_common::properties::StatusProperty::Ok, "CPU view stages",
+      QString("setup %1, cull/SH %2, merge %3, radix %4, gather %5, instance upload %6 ms")
+      .arg(last_setup_ms_, 0, 'f', 2)
+      .arg(last_cull_sh_ms_, 0, 'f', 2)
+      .arg(last_merge_ms_, 0, 'f', 2)
+      .arg(last_radix_ms_, 0, 'f', 2)
+      .arg(last_gather_ms_, 0, 'f', 2)
+      .arg(last_instance_upload_ms_, 0, 'f', 2));
+  }
+  setStatus(
+    rviz_common::properties::StatusProperty::Ok, "Buffers",
+    QString("%1 primitives in %2 chunk%3, room for %4")
+    .arg(splat_count_).arg(layout_.chunks()).arg(layout_.chunks() == 1 ? "" : "s")
+    .arg(capacity_));
 }
 
 bool SplatRenderer::validate(const GaussianSplats & msg, std::size_t & count)
@@ -1215,9 +1220,6 @@ bool SplatRenderer::validate(const GaussianSplats & msg, std::size_t & count)
     return true;
   }
 
-  setStatus(
-    rviz_common::properties::StatusProperty::Ok, "Message",
-    QString(surfels ? "%1 discs" : "%1 splats").arg(count));
   return true;
 }
 
@@ -1279,8 +1281,6 @@ void SplatRenderer::registerOgreResources()
     surfel_material_ = surfel->clone(material_name_ + "_Surfel", true, kResourceGroup);
     surfel_material_->load();
   }
-  setStatus(rviz_common::properties::StatusProperty::Ok, "Material", "loaded");
-
   resources_registered_ = true;
 }
 

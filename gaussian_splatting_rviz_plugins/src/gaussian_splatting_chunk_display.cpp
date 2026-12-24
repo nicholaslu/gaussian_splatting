@@ -292,7 +292,9 @@ void GaussianSplattingChunkDisplay::processTypeErasedMessage(
 void GaussianSplattingChunkDisplay::applyRevision(const ChunkAssembler::Revision & revision)
 {
   const auto start = Clock::now();
-  bool valid = true;
+  // What was wrong with the revision before it. Once here rather than for each
+  // chunk, so that a good chunk does not hide what is wrong with another.
+  deleteStatus("Message");
   renderer_->beginChanges();
   for (const ChunkAssembler::Id id : revision.removed) {
     renderer_->removeChunk(id);
@@ -302,18 +304,12 @@ void GaussianSplattingChunkDisplay::applyRevision(const ChunkAssembler::Revision
     // validate() says what is wrong in the "Message" status.
     if (!renderer_->validate(chunk.splats(), count)) {
       renderer_->removeChunk(chunk.id);
-      valid = false;
       continue;
     }
-    if (!renderer_->replaceChunk(chunk.id, chunk.splats())) {
-      valid = false;
-    }
+    renderer_->replaceChunk(chunk.id, chunk.splats());
   }
   renderer_->commitChanges();
   renderer_->prepare();
-  if (valid) {
-    deleteStatus("Message");
-  }
   const auto applied = Clock::now();
   if (!first_map_s_) {
     first_map_s_ = std::chrono::duration<double>(applied - subscribed_at_).count();
@@ -378,8 +374,14 @@ void GaussianSplattingChunkDisplay::reportProblems()
 
 void GaussianSplattingChunkDisplay::updateMapStatus()
 {
-  if (!assembler_.session()) {
+  // "Splats" says how many there are, and "Snapshot" that some are missing.
+  const bool diagnostics = timing_log_ || renderer_->diagnostics();
+  if (!assembler_.session() || (assembler_.revision() && !diagnostics)) {
     deleteStatus("Map");
+    return;
+  }
+  if (!diagnostics) {
+    setStatus(StatusProperty::Ok, "Map", "Waiting for the first complete map");
     return;
   }
   QString text = QString("%1 splats in %2 chunks; session %3, ")
@@ -530,6 +532,10 @@ void GaussianSplattingChunkDisplay::updateTimingStatus()
   const auto now = Clock::now();
   while (!recent_timings_.empty() && now - recent_timings_.front().at > std::chrono::seconds(5)) {
     recent_timings_.pop_front();
+  }
+  // Of use only to whoever is timing a stream.
+  if (!timing_log_ && !renderer_->diagnostics()) {
+    return;
   }
   if (recent_timings_.empty()) {
     deleteStatus("Revision timing");

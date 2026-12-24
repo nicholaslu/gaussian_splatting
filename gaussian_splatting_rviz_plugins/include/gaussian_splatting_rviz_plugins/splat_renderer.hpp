@@ -93,7 +93,8 @@ public:
   void update();
 
   // Checks a message against the size invariants of GaussianSplats.msg and
-  // the limits of this renderer, setting the display's "Message" status.
+  // the limits of this renderer, saying what is wrong with it in the display's
+  // "Message" status, which is left alone otherwise.
   bool validate(const GaussianSplats & msg, std::size_t & count);
 
   // Replaces chunk `id` with the primitives of `msg`, which validate()
@@ -116,6 +117,9 @@ public:
 
   // The pose of the frame the primitives are expressed in.
   void setPose(const Ogre::Vector3 & position, const Ogre::Quaternion & orientation);
+
+  // Whether the environment asks for sizes and timings in the status.
+  bool diagnostics() const {return diagnostics_;}
 
   // Primitives held, the room for them, and the chunks they are in.
   std::size_t count() const {return splat_count_;}
@@ -202,6 +206,8 @@ private:
   void applyColorConversion();
   void setExtendedRangeTarget(Ogre::RenderTarget * target);
   void updateColorStatus();
+  // Sizes and timings, for whoever is profiling.
+  void updateDiagnostics();
   // Hides the settings that do nothing for the splats shown. Hidden ones keep
   // their value, and are saved and loaded like the others.
   void updateSettingVisibility();
@@ -305,6 +311,8 @@ private:
   bool content_undrawn_ = false;
   bool content_drawn_this_frame_ = false;
   std::function<void()> drawn_callback_;
+  // GSPLAT_PROFILE_GPU or GSPLAT_PROFILE_CPU is set.
+  bool diagnostics_ = false;
   bool resend_requested_ = false;
   // Between beginChanges() and commitChanges(), and whether anything changed.
   bool deferring_ = false;

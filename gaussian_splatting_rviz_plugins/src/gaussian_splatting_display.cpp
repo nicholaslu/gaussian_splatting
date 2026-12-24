@@ -108,6 +108,9 @@ void GaussianSplattingDisplay::processMessage(GaussianSplats::ConstSharedPtr msg
   const std::int64_t received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
     std::chrono::system_clock::now().time_since_epoch()).count();
 
+  // What was wrong with the message before it; validate() says what is with
+  // this one.
+  deleteStatus("Message");
   std::size_t count = 0;
   if (!renderer_->validate(*msg, count)) {
     clear();
@@ -183,6 +186,10 @@ void GaussianSplattingDisplay::updateMessageTimingStatus()
     now - recent_message_timings_.front().at > std::chrono::seconds(2))
   {
     recent_message_timings_.pop_front();
+  }
+  // Of use only to whoever is timing a stream.
+  if (!timing_log_ && !renderer_->diagnostics()) {
+    return;
   }
   if (recent_message_timings_.empty()) {
     deleteStatus("Message timing");
