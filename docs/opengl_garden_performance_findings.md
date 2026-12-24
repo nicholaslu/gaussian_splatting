@@ -43,7 +43,7 @@ This largely rules out final splat rasterisation and fragment fill as the sole c
 
 ### Fewer visible splats still saturate the GPU
 
-With Minimum Screen Radius set to `8`, the visible count falls from about 1 million to **515,174**, but the GPU is still close to fully loaded while moving.
+With Skip Small Splats set to `8`, the visible count falls from about 1 million to **515,174**, but the GPU is still close to fully loaded while moving.
 
 That setting only reduces the number of survivors after culling; it does not spare the first stage from scanning all 5,834,784 inputs. The result points at culling, compaction and the other preparation stages that run over the whole input, not only at drawing the survivors.
 

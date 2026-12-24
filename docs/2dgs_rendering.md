@@ -9,7 +9,7 @@ Status:
 - The display draws discs on every path: OpenGL 4.3 and Metal GPU
   preparation project them as the CPU reference does, and the CPU fallback
   projects them with the CPU reference itself.
-- Minimum Contribution applies to discs, on every path (see "How it fits
+- Skip Faint Splats applies to discs, on every path (see "How it fits
   this display").
 
 This specifies how the display will draw 2D Gaussian splats (2DGS, Huang et
@@ -133,7 +133,7 @@ therefore depends on where the splat falls on the tile grid.
 - culling against the bounding sphere of the larger scale, with the third
   scale stored as 0;
 - the depth key, compaction, spherical-harmonic shading and the radix sort;
-- draw orders, incremental preparation and Colour Refresh.
+- draw orders, incremental preparation and Update Colors.
 
 `SplatRecord` and `DrawnSplat` already have room for three scales.
 
@@ -161,7 +161,7 @@ filter possible.
 **Footprint.** The box covers both regions where `alpha >= 1/255` can hold:
 
 - the disc's ellipse out to the visible radius
-  `r = min(Sigma Radius, sqrt(2 ln(opacity * 255)))`, computed as in step 3
+  `r = min(Splat Cutoff, sqrt(2 ln(opacity * 255)))`, computed as in step 3
   with `k = r`;
 - the filter's circle of radius `r / sqrt(2)` px around `p`, with `p` still
   computed with `k = 3` so that it matches the reference.
@@ -169,8 +169,8 @@ filter possible.
 This draws every pixel the reference could, and none where alpha is below
 the cutoff. It is the same rule the 3DGS path uses.
 
-**Minimum Contribution.** A disc is left out when its opacity integrated
-over its footprint, in fully opaque pixels, is below Minimum Contribution, as
+**Skip Faint Splats.** A disc is left out when its opacity integrated
+over its footprint, in fully opaque pixels, is below Skip Faint Splats, as
 a 3D splat is. Linearised at the disc's centre, its own Gaussian integrates
 to `alpha 2 pi |det J|`, `J` being the Jacobian from `(u, v)` to pixels
 there, and the filter's to `alpha 2 pi eps2d`. The display takes the larger,
@@ -209,7 +209,7 @@ Settled 2026-11-29.
 Two further departures from the reference concern only footprints the
 reference itself gets wrong:
 
-- The box reaches as far as alpha can, out to Sigma Radius, instead of to
+- The box reaches as far as alpha can, out to Splat Cutoff, instead of to
   three standard deviations rounded out to 16-pixel tiles.
 - A disc whose ellipse reaches the plane through the camera is drawn over
   the whole viewport. The reference collapses that box to almost nothing.
@@ -252,8 +252,8 @@ cuts them off at tile edges.
 Its 2DGS scenes are random discs plus six special discs: one seen edge-on,
 one nearly edge-on, two smaller than a pixel, one face-on close up, and one
 crossing the plane through the camera. They run full, with a narrower view,
-incrementally, with Colour Refresh, without the filter, with Minimum
-Contribution 20, under an orthographic camera and without culling.
+incrementally, with Update Colors, without the filter, with Skip Faint
+Splats 20, under an orthographic camera and without culling.
 The full run adds a scene of Garden's size, 2,500,261 discs.
 
 On Shannon all 57 checks of the full run pass, 3DGS ones included. Moving

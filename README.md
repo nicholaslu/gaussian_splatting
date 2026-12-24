@@ -168,27 +168,31 @@ apart by their number of scales. See
 
 ## Display properties
 
-Each property's help text in RViz says what it costs and gains, with
-measurements. In brief:
+What each one costs and gains, with measurements, is in
+[`docs/display_settings.md`](docs/display_settings.md).
 
 | Property | Default | |
 | --- | --- | --- |
-| Sigma Radius | 3.0 | Extent of each splat's quad in standard deviations; fill cost goes with its square |
-| Visibility Culling | on | Skip splats outside the view frustum |
-| ↳ Minimum Screen Radius | 0 | Also skip splats smaller than this many pixels |
-| ↳ Minimum Contribution | 0 | Also skip splats adding up to less than this many opaque pixels; 0.1-0.25 saves 10-18% of the splat pass on Garden |
-| Incremental Preparation | on | While the camera moves, draw from the last complete draw order and build the next one over five frames |
-| ↳ Colour Refresh | Half per frame | Re-evaluate view-dependent colour for the moving camera: Off, Half per frame or Every frame |
+| Render Scale | 1.0 | Resolution of the splats relative to the window; lower is faster but softer |
+| ↳ Upscaling | MetalFX | How they are enlarged below 1: MetalFX or Bilinear; Metal only |
 | Training Focal Length | 0 (off) | Focal length of the training images in their pixels: keeps splats the size and weight they were trained with in a window of another resolution. When to set it and where the value comes from: [`docs/render_scale.md`](docs/render_scale.md#when-to-set-it) |
-| Offscreen Rendering | on | Draw the splats into their own target and composite it, avoiding the window's 4x MSAA |
-| ↳ Render Scale | 1.0 | Resolution of that target relative to the window |
-| ↳ Antialiasing | Off | MSAA for the target; smooths only where other displays occlude the splats |
-| ↳ Precision | Half float | Blend in half float rather than 8 bits, which loses faint layers and clips highlights |
-| ↳ Upscaling | MetalFX | Enlarge a reduced-resolution target with MetalFX's spatial upscaler, or bilinear; Metal only |
-| ↳ Static Refresh Interval | 0.5 s | Reuse the splat image while nothing changes; redraw at this interval for occlusion by other moving displays |
+| HDR | | Shown for splats with HDR colors |
+| ↳ Exposure | 0 | Brightness, in stops |
+| ↳ Tone Mapping | Smooth | Highlights too bright for the screen: Smooth fades them to white, Clip cuts them off |
+| ↳ HDR Output | on | Show highlights brighter than white; only where RViz can give its window extended range |
+| Advanced | | |
+| ↳ Splat Cutoff | 3.0 | How far from its center each splat is drawn, in standard deviations |
+| ↳ Skip Unseen Splats | on | Skip splats outside the view |
+| ↳↳ Skip Small Splats | 0 | Also skip splats with a smaller radius than this, in pixels |
+| ↳↳ Skip Faint Splats | 0 | Also skip splats adding up to less than this many opaque pixels; 0.1-0.25 saves 10-18% of the splat pass on Garden |
+| ↳ Smooth Camera Motion | on | Spread the sorting over several frames while the camera moves |
+| ↳↳ Update Colors | Every Other Frame | When view-dependent colors follow the moving camera: Every Frame, Every Other Frame or After Sorting |
+| ↳ Edge Antialiasing | Off | Smooth the edges where other displays cover the splats |
+| ↳ Color Precision | 16-bit | 16-bit keeps faint layers and highlights that 8-bit loses |
+| ↳ Idle Update Interval | 0.5 s | Time between redraws while nothing changes, for other displays moving over the splats |
 
-Incremental Preparation, Colour Refresh and Minimum Contribution need GPU view
-preparation.
+Configurations saved with the settings' earlier names still load. Smooth Camera
+Motion, Update Colors and Skip Faint Splats need GPU view preparation.
 
 ## Environment variables
 
@@ -196,8 +200,9 @@ preparation.
 | --- | --- |
 | `GSPLAT_GPU_BACKEND` | `auto` (default), `metal`, `opengl` or `cpu` |
 | `GSPLAT_DISABLE_GPU_PREPARATION` | Any value: prepare on the CPU |
-| `GSPLAT_PROFILE_GPU=1` | Run the preparation stages synchronously and report their times in the display's status |
-| `GSPLAT_PROFILE_CPU` | Any value: log the CPU preparation's stage times |
+| `GSPLAT_DIRECT_RENDERING` | Any value: draw the splats straight into the window where possible, for comparing and tracing problems |
+| `GSPLAT_PROFILE_GPU=1` | Run the preparation stages synchronously and report their times in the display's status, with the other diagnostics |
+| `GSPLAT_PROFILE_CPU` | Any value: log the CPU preparation's stage times, and show the diagnostics in the display's status |
 | `GSPLAT_GL_NO_SUBGROUPS=1` | Do not use subgroup ballots in the OpenGL sort, even where the driver offers them |
 | `GSPLAT_TIMING_LOG` | A CSV file that gets a row per message of the `GaussianSplatting` display: when it arrived, how long it took, when it was drawn |
 | `GSPLAT_CHUNK_TIMING_LOG` | The same per revision of the `GaussianSplattingChunks` display |
@@ -214,13 +219,13 @@ M3 at 2940x1905, and on the RTX 4090 a synthetic scene of the same size:
 | --- | ---: | ---: |
 | Full preparation, camera still | 26-28 ms | 5.9 ms |
 | Incremental frame, camera moving | 8-10 ms | 1.2 ms (at most 2.5) |
-| Incremental frame, Colour Refresh every frame | 18-20 ms | 3.0 ms |
+| Incremental frame, Update Colors every frame | 18-20 ms | 3.0 ms |
 
 These are GPU times for view preparation; the RTX 4090 figures were measured
 headless by the OpenGL verifier, not in RViz. Rasterising the splats comes on
 top, and on the M3 it is the larger cost: about 31 ms at 2940x1905, mostly
 geometry rather than fill, so Render Scale saves little there (25 ms at a
-quarter of the pixels) while Minimum Contribution and Sigma Radius do. The
+quarter of the pixels) while Skip Faint Splats and Splat Cutoff do. The
 measurements and the reasons behind each design choice are in
 [`docs/gpu_sorting_plan.md`](docs/gpu_sorting_plan.md).
 
@@ -257,6 +262,8 @@ OpenGL path differently.
   preparation works, what was measured, and what is still open
 - [`docs/opengl_garden_performance_findings.md`](docs/opengl_garden_performance_findings.md):
   the investigation that led to the OpenGL backend's current shape
+- [`docs/display_settings.md`](docs/display_settings.md): what each display
+  setting does, costs and gains
 - [`docs/2dgs_rendering.md`](docs/2dgs_rendering.md): how 2D Gaussian splats
   are drawn, and how that was checked against the reference
 - [`docs/chunked_splat_streaming.md`](docs/chunked_splat_streaming.md): streaming

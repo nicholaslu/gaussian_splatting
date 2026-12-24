@@ -257,7 +257,7 @@ decision must be measured for both macOS and iPadOS.
 
 As built, preparation keeps the two key/index buffers, the per-tile tables,
 two buffers of survivors - by compacted slot and in draw order - and, for
-Colour Refresh, a slot's splat and draw position per splat, all sized for every
+Update Colors, a slot's splat and draw position per splat, all sized for every
 splat. On OpenGL a survivor is a 64-byte `DrawnSplat` (record, colour, key,
 index) and a colour buffer is added, about 950 MiB for Garden; on Metal it is a
 16-byte `OrderedSplat` (colour, index), 323 MiB. Beside that are the 48-byte
@@ -469,8 +469,8 @@ culled with, and where one does not, prepares that frame whole, for the
 widened frustum, and goes on incrementally from it. The first frame the camera
 stands still is prepared exactly. Only the orders'
 counts are kept twice: the survivors in draw order are replaced as a build
-completes, by which point nothing reads the old ones. The Incremental
-Preparation property turns it off. Both verifiers check that frames drawing an
+completes, by which point nothing reads the old ones. The Smooth Camera
+Motion property turns it off. Both verifiers check that frames drawing an
 old order match the CPU path for that order projected with the new camera, and
 that the completed order matches the CPU path for the new view.
 
@@ -514,7 +514,7 @@ message.
 On Metal, draw orders now keep each survivor's colour and splat index, 16 bytes
 instead of 64, and `reproject_gather` reads the record by index. Those reads are
 scattered, which costs the 4090 twenty times over (above) but the M3 about
-1.5 ms a frame, so OpenGL keeps whole records in its orders. Colour Refresh
+1.5 ms a frame, so OpenGL keeps whole records in its orders. Update Colors
 writes into the order itself, so Metal needs no separate colour buffer.
 Synthetic Garden-sized scene on the M3, median (largest):
 
@@ -535,8 +535,8 @@ In RViz on the M3, with the camera moving every frame over the real Garden
 scene at 2940x1905, the frame rate went from 10-13 fps to 15-18 fps.
 
 Colours computed when an order is built lag with it, and change in a step
-when the next order takes over, which shows on specular highlights. Colour
-Refresh, under Incremental Preparation, evaluates the spherical harmonics of
+when the next order takes over, which shows on specular highlights. Update
+Colors, under Smooth Camera Motion, evaluates the spherical harmonics of
 the order being drawn again for the current camera: every frame, or half the
 survivors a frame in turn (the default), so no colour is more than a frame
 old. `recolour_order` walks the survivors by slot, in index order, so the
@@ -562,8 +562,8 @@ rounds after every one, dropping layers too faint to move the value by half a
 step and clipping highlights above 1.0 before the splats in front dim them.
 Against float accumulation, 8-bit blending left 1-17% of pixels more than two
 steps off on the M3 and 10-40% on the RTX 4090; blending into half float agrees
-to within 0.01%. The offscreen target is now half float by default (Precision,
-under Offscreen Rendering). It cost nothing measurable on the M3, whose blending
+to within 0.01%. The offscreen target is now half float by default (Color
+Precision, 16-bit). It cost nothing measurable on the M3, whose blending
 stays in tile memory, and 0.3-2.7 ms a frame on the RTX 4090.
 
 ### Where the M3 frame goes
@@ -584,10 +584,10 @@ instance data by vertex index instead of instancing cut the vertex stage to
 5 ms and the whole pass at 320x207 from 25 to 19 ms, pixel-identical, but at
 2940x1905 it saved nothing, since the tiler and fragments bound the pass there;
 it would also need a 6-index-per-splat index buffer (140 MiB for Garden) and a
-draw outside Ogre's instancing, so it is not done. Minimum Screen Radius culls
+draw outside Ogre's instancing, so it is not done. Skip Small Splats culls
 only 1-2% of Garden's splats at this resolution, too few to matter. One large
 triangle per splat instead of two was slower. What remains to trade is quality:
-Sigma Radius shrinks every quad, Render Scale only the fill.
+Splat Cutoff shrinks every quad, Render Scale only the fill.
 
 Render Scale therefore buys little on the M3 (31 ms at 2940x1905, 25 ms at
 1297x840), but what it gives up it can partly get back: with Upscaling set to
@@ -604,7 +604,7 @@ Many splats of a trained scene are faint and a few pixels across, and each
 costs the tiler and the blender as much as a bright one. `splatContribution()`
 measures what a projected splat adds to the image, its opacity integrated over
 its screen footprint, alpha 2 pi sigma1 sigma2, in fully opaque pixels, and the
-Minimum Contribution property (under Visibility Culling, 0 by default) leaves
+Skip Faint Splats property (under Skip Unseen Splats, 0 by default) leaves
 out splats below it. It is checked in the projection every frame, so it follows
 the camera in incremental preparation too; a culled splat becomes an empty
 quad, clipped before tiling. GPU preparation only.
