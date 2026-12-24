@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include <QString>
+
 #include <OgreAxisAlignedBox.h>
 #include <OgreCamera.h>
 #include <OgreGpuProgramParams.h>
@@ -699,6 +701,84 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
   make_hideable(upscaling_property_);
   make_hideable(hdr_property_);
   make_hideable(precision_property_);
+}
+
+namespace
+{
+
+// The value saved for a setting that may have settings of its own under it.
+rviz_common::Config savedValue(
+  rviz_common::Config config, const std::vector<const char *> & path)
+{
+  for (const char * const name : path) {
+    config = config.mapGetChild(name);
+  }
+  return config.getType() == rviz_common::Config::Map ? config.mapGetChild("Value") : config;
+}
+
+}  // namespace
+
+void SplatRenderer::loadOldSettings(const rviz_common::Config & config)
+{
+  using rviz_common::properties::Property;
+  struct Setting
+  {
+    Property * property;
+    std::vector<const char *> path;
+    std::vector<const char *> old_path;
+    // Old option names and what they are called now.
+    std::vector<std::pair<const char *, const char *>> options;
+  };
+  // Settings as they were called and grouped until December 2026. "Offscreen
+  // Rendering" itself has no successor.
+  const Setting settings[] = {
+    {render_scale_property_, {"Render Scale"}, {"Offscreen Rendering", "Render Scale"}, {}},
+    {upscaling_property_, {"Render Scale", "Upscaling"},
+      {"Offscreen Rendering", "Upscaling"}, {}},
+    {exposure_property_, {"HDR", "Exposure"}, {"Exposure"}, {}},
+    {tone_mapping_property_, {"HDR", "Tone Mapping"}, {"Tone Mapping"}, {{"Shoulder", "Smooth"}}},
+    {hdr_output_property_, {"HDR", "HDR Output"}, {"HDR Output"}, {}},
+    {sigma_radius_property_, {"Advanced", "Splat Cutoff"}, {"Sigma Radius"}, {}},
+    {culling_property_, {"Advanced", "Skip Unseen Splats"}, {"Visibility Culling"}, {}},
+    {min_screen_radius_property_, {"Advanced", "Skip Unseen Splats", "Skip Small Splats"},
+      {"Visibility Culling", "Minimum Screen Radius"}, {}},
+    {min_contribution_property_, {"Advanced", "Skip Unseen Splats", "Skip Faint Splats"},
+      {"Visibility Culling", "Minimum Contribution"}, {}},
+    {incremental_property_, {"Advanced", "Smooth Camera Motion"},
+      {"Incremental Preparation"}, {}},
+    {color_update_property_, {"Advanced", "Smooth Camera Motion", "Update Colors"},
+      {"Incremental Preparation", "Colour Refresh"},
+      {{"Every frame", "Every Frame"}, {"Half per frame", "Every Other Frame"},
+        {"Off", "After Sorting"}}},
+    {antialiasing_property_, {"Advanced", "Edge Antialiasing"},
+      {"Offscreen Rendering", "Antialiasing"}, {}},
+    {precision_property_, {"Advanced", "Color Precision"},
+      {"Offscreen Rendering", "Precision"}, {{"Half float", "16-bit"}}},
+    {static_refresh_property_, {"Advanced", "Idle Update Interval"},
+      {"Offscreen Rendering", "Static Refresh Interval"}, {}},
+  };
+  for (const Setting & setting : settings) {
+    // HDR Output is not in every build.
+    if (!setting.property) {
+      continue;
+    }
+    rviz_common::Config saved = savedValue(config, setting.path);
+    if (saved.getType() != rviz_common::Config::Value) {
+      saved = savedValue(config, setting.old_path);
+    }
+    if (saved.getType() != rviz_common::Config::Value) {
+      continue;
+    }
+    // Also under the new name: an unknown option would act as the one numbered 0.
+    const QString value = saved.getValue().toString();
+    for (const auto & [old_option, option] : setting.options) {
+      if (value == old_option) {
+        saved = rviz_common::Config();
+        saved.setValue(QString(option));
+      }
+    }
+    setting.property->load(saved);
+  }
 }
 
 SplatRenderer::~SplatRenderer()

@@ -39,6 +39,7 @@ public:
   ~GaussianSplattingDisplay() override;
 
   void onInitialize() override;
+  void load(const rviz_common::Config & config) override;
   void reset() override;
   void update(float wall_dt, float ros_dt) override;
 

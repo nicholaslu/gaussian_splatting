@@ -149,7 +149,8 @@ if [ -x "$plugin/test_chunk_layout" ] && [ -x "$plugin/test_chunk_assembler" ]; 
     source "$ros_setup"
     source "$workspace/install-stock/setup.bash"
     "$plugin/test_chunk_layout" && "$plugin/test_chunk_assembler" &&
-      "$plugin/test_color_conversion" && "$plugin/test_screen_filter"
+      "$plugin/test_color_conversion" && "$plugin/test_screen_filter" &&
+      "$plugin/test_display_settings"
   ) > "$workspace/plugin.log" 2>&1; then
     echo "Plug-in tests: passed"
   else

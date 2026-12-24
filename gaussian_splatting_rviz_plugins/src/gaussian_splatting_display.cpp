@@ -58,6 +58,12 @@ void GaussianSplattingDisplay::onInitialize()
   }
 }
 
+void GaussianSplattingDisplay::load(const rviz_common::Config & config)
+{
+  SplatMessageDisplay<GaussianSplats>::load(config);
+  renderer_->loadOldSettings(config);
+}
+
 void GaussianSplattingDisplay::reset()
 {
   SplatMessageDisplay<GaussianSplats>::reset();

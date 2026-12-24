@@ -103,6 +103,12 @@ void GaussianSplattingChunkDisplay::setTopic(const QString & topic, const QStrin
   topic_property_->setString(topic);
 }
 
+void GaussianSplattingChunkDisplay::load(const rviz_common::Config & config)
+{
+  _RosTopicDisplay::load(config);
+  renderer_->loadOldSettings(config);
+}
+
 void GaussianSplattingChunkDisplay::reset()
 {
   _RosTopicDisplay::reset();

@@ -27,6 +27,7 @@
 #include "gaussian_splatting_rviz_plugins/chunk_layout.hpp"
 #include "gaussian_splatting_rviz_plugins/color_conversion.hpp"
 #include "gaussian_splatting_rviz_plugins/splat_view.hpp"
+#include "rviz_common/config.hpp"
 #include "rviz_common/properties/property.hpp"
 #include "rviz_common/properties/status_property.hpp"
 
@@ -80,6 +81,11 @@ public:
   // Adds the rendering properties to `display`, after those it already has.
   explicit SplatRenderer(rviz_common::Display * display);
   ~SplatRenderer() override;
+
+  // From the display's load(), after its base class's: takes settings saved
+  // under the names and in the groups they had before, unless `config` has them
+  // under their present ones too.
+  void loadOldSettings(const rviz_common::Config & config);
 
   void initialize(rviz_common::DisplayContext * context, Ogre::SceneManager * scene_manager);
   // From the display's update(): the offscreen target, shader parameters and

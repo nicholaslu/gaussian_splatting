@@ -303,6 +303,18 @@ if(BUILD_TESTING)
     target_compile_features(test_chunk_assembler PRIVATE cxx_std_17)
     ament_target_dependencies(test_chunk_assembler gaussian_splatting_msgs)
     add_test(NAME test_chunk_assembler COMMAND test_chunk_assembler)
+
+    # What both displays read from old and new .rviz files.
+    add_executable(test_display_settings test/test_display_settings.cpp)
+    target_link_libraries(test_display_settings ${PROJECT_NAME})
+    if(GSPLAT_OPENGL_PREPARATION)
+      # The plug-in needs Ogre's OpenGL render system, which RViz has loaded by
+      # the time it loads the plug-in. RPATH rather than RUNPATH, which does not
+      # apply to what a library needs in turn.
+      target_link_options(test_display_settings PRIVATE
+        "-Wl,--disable-new-dtags" "-Wl,-rpath,${_ogre_prefix}/lib/OGRE:${_ogre_prefix}/lib")
+    endif()
+    add_test(NAME test_display_settings COMMAND test_display_settings)
   endif()
 
   if(GSPLAT_METAL_PREPARATION AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
