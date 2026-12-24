@@ -634,24 +634,6 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
   min_contribution_property_->setMin(0.0f);
   min_contribution_property_->setMax(4.0f);
 
-  offscreen_property_ = new rviz_common::properties::BoolProperty(
-    "Offscreen Rendering", true,
-    "Rasterise the splats into their own target and composite the result over "
-    "the scene, instead of drawing them straight into the window.\n\n"
-    "This is worth switching on even at full resolution: RViz configures the "
-    "window for 4x MSAA, which costs four samples per fragment and does "
-    "nothing for the splats themselves, since a Gaussian has no geometric edge "
-    "to antialias. Without MSAA the offscreen target measured roughly 3x "
-    "faster. Every other display is still drawn into the window with its "
-    "MSAA; see Antialiasing for the one place the splats can use it.\n\n"
-    "The scene is drawn into the target once beforehand to lay down depth, so "
-    "the splats are occluded by other displays exactly as they are when drawn "
-    "straight into the window. At Render Scale below 1.0 that depth is lower "
-    "resolution, so the occlusion boundary gets correspondingly coarser.",
-    display_);
-  // Render Scale and Antialiasing only configure the offscreen target.
-  offscreen_property_->setDisableChildrenIfFalse(true);
-
   render_scale_property_ = new rviz_common::properties::FloatProperty(
     "Render Scale", 1.0f,
     "Fraction of the viewport resolution the splats are rasterised at. Fill "
@@ -659,7 +641,7 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     "fragments in exchange for softer splats. Only the splats are affected; "
     "every other display stays sharp. 1.0 is a 1:1 composite and loses "
     "nothing.",
-    offscreen_property_);
+    display_);
   render_scale_property_->setMin(0.25f);
   render_scale_property_->setMax(1.0f);
 
@@ -671,7 +653,7 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     "occludes the splats, which is otherwise as jagged as the target's pixels. "
     "It multiplies the splats' fill cost by about the sample count, so leave it "
     "Off unless that boundary matters.",
-    offscreen_property_);
+    display_);
   antialiasing_property_->addOption("Off", 1);
   antialiasing_property_->addOption("2x MSAA", 2);
   antialiasing_property_->addOption("4x MSAA", 4);
@@ -687,7 +669,7 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     "against 1-40% of pixels more than two steps off at 8 bits. It doubles the "
     "target's memory. On Apple GPUs, which blend in tile memory, it measured "
     "no slower; on an RTX 4090 it added 0.3-2.7 ms a frame.",
-    offscreen_property_);
+    display_);
   precision_property_->addOption("8-bit", 1);
   precision_property_->addOption("Half float", 2);
 
@@ -698,7 +680,7 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     "spatial upscaler on its colour, which keeps edges and fine detail sharper, "
     "for about 1.5 ms a frame on an Apple M3 upscaling to 2876x1524. MetalFX "
     "needs the Metal render system and falls back to bilinear elsewhere.",
-    offscreen_property_);
+    display_);
   upscaling_property_->addOption("Bilinear", 0);
   upscaling_property_->addOption("MetalFX", 1);
 
@@ -711,7 +693,7 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
     "Other displays moving in front of or behind the splats cannot be detected, so "
     "their occlusion of the splats is only refreshed every this many seconds. 0 "
     "redraws every frame.",
-    offscreen_property_);
+    display_);
   static_refresh_property_->setMin(0.0f);
   static_refresh_property_->setMax(10.0f);
 
@@ -806,6 +788,7 @@ void SplatRenderer::initialize(
 {
   context_ = context;
   scene_manager_ = scene_manager;
+  force_direct_ = std::getenv("GSPLAT_DIRECT_RENDERING") != nullptr;
 
   registerOgreResources();
   if (projected_material_ && !std::getenv("GSPLAT_DISABLE_GPU_PREPARATION")) {
@@ -971,6 +954,17 @@ void SplatRenderer::updateColorStatus()
       QString("tone mapped to SDR");
   }
   setStatus(rviz_common::properties::StatusProperty::Ok, "Color", text);
+}
+
+// 1234567 as "1,234,567".
+static QString grouped(std::size_t number)
+{
+  std::string text = std::to_string(number);
+  for (std::size_t i = text.size(); i > 3; ) {
+    i -= 3;
+    text.insert(i, ",");
+  }
+  return QString::fromStdString(text);
 }
 
 void SplatRenderer::update()
@@ -2699,14 +2693,24 @@ void SplatRenderer::updateRenderTarget()
     usesMetalRenderSystem() && color_encoding_ != kColorEncodingLinear;
   Ogre::Viewport * main_viewport = mainViewport();
 
-  // A window with extended range, whichever display asked for it, does not clamp
-  // what is drawn into it as an 8-bit one does; the composite does.
+  // The splats are drawn into a target of their own even at full resolution:
+  // the window has 4x MSAA, which costs four samples per fragment and does
+  // nothing for a Gaussian, which has no geometric edge. A window with extended
+  // range, whichever display asked for it, does not clamp what is drawn into it
+  // as an 8-bit one does; the composite does.
   bool window_extended = false;
 #ifdef GSPLAT_HAS_EXTENDED_DYNAMIC_RANGE
   window_extended = main_viewport &&
     rviz_rendering::getExtendedDynamicRange(main_viewport->getTarget()).active;
 #endif
-  if (!(offscreen_property_->getBool() || convert || window_extended) || !main_viewport) {
+  if (!offscreen_error_.isEmpty()) {
+    // Every frame, since resetting the display clears its statuses.
+    setStatus(
+      rviz_common::properties::StatusProperty::Error, "Material", offscreen_error_);
+  }
+  const bool direct =
+    !offscreen_error_.isEmpty() || (force_direct_ && !convert && !window_extended);
+  if (direct || !main_viewport) {
     if (splat_texture_) {
       destroyRenderTarget();
     }
@@ -2736,15 +2740,24 @@ void SplatRenderer::updateRenderTarget()
   if (!composite_material_) {
     Ogre::MaterialPtr base =
       Ogre::MaterialManager::getSingleton().getByName(kCompositeMaterialName, kResourceGroup);
-    if (!base) {
-      setStatus(
-        rviz_common::properties::StatusProperty::Error, "Material",
-        QString("Material '%1' was not found; cannot render at reduced scale.")
-        .arg(kCompositeMaterialName));
-      offscreen_property_->setBool(false);
+    if (base) {
+      composite_material_ = base->clone(material_name_ + "_Composite", true, kResourceGroup);
+      composite_material_->load();
+    }
+    if (!base || composite_material_->getSupportedTechniques().empty()) {
+      // Not tried again: it would fail, and be logged, every frame.
+      offscreen_error_ =
+        QString(
+          "Material '%1' %2; drawing the splats straight into the window, without "
+          "Render Scale or color conversion. See Ogre.log in the directory rviz2 was "
+          "started from.")
+        .arg(kCompositeMaterialName).arg(base ? "failed to load" : "was not found");
+      if (composite_material_) {
+        Ogre::MaterialManager::getSingleton().remove(composite_material_);
+        composite_material_.reset();
+      }
       return;
     }
-    composite_material_ = base->clone(material_name_ + "_Composite", true, kResourceGroup);
   }
 
   // With multisampling, both passes below draw into multisampled colour and

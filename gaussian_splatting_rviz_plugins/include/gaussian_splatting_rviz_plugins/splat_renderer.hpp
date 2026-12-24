@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <QString>
+
 #include <OgreAxisAlignedBox.h>
 #include <OgreFrameListener.h>
 #include <OgreHardwareVertexBuffer.h>
@@ -223,7 +225,6 @@ private:
   rviz_common::properties::EnumProperty * colour_refresh_property_ = nullptr;
   rviz_common::properties::FloatProperty * min_screen_radius_property_ = nullptr;
   rviz_common::properties::FloatProperty * min_contribution_property_ = nullptr;
-  rviz_common::properties::BoolProperty * offscreen_property_ = nullptr;
   rviz_common::properties::FloatProperty * render_scale_property_ = nullptr;
   rviz_common::properties::EnumProperty * antialiasing_property_ = nullptr;
   rviz_common::properties::EnumProperty * precision_property_ = nullptr;
@@ -245,6 +246,12 @@ private:
   Ogre::MaterialPtr surfel_material_;
   Ogre::HardwareVertexBufferSharedPtr instance_buffer_;
 
+  // The splats are drawn into a target of their own and composited, except
+  // where GSPLAT_DIRECT_RENDERING asks for the window and nothing needs the
+  // target, or where the composite's material did not load, which the error
+  // then says.
+  bool force_direct_ = false;
+  QString offscreen_error_;
   Ogre::TexturePtr splat_texture_;
   Ogre::TexturePtr splat_data_texture_;
   Ogre::Viewport * depth_viewport_ = nullptr;
