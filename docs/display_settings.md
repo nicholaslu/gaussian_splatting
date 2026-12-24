@@ -97,7 +97,7 @@ meanwhile.
   order and change in a step when a new one takes over, most visibly on specular
   highlights.
 
-## Edge Antialiasing
+## Antialiasing
 
 Multisampling for the target the splats are drawn into. It changes nothing
 inside a splat or at its soft edge, which is not a geometric one. It smooths the
@@ -139,7 +139,7 @@ beforehand too, to lay down depth, so that they occlude the splats as they would
 in the window.
 
 This was a setting, Offscreen Rendering, until December 2026. It is always on
-now, because Render Scale, Edge Antialiasing, Color Precision and Idle Update
+now, because Render Scale, Antialiasing, Color Precision and Idle Update
 Interval depend on it. If the composite's material does not load, the splats are
 drawn into the window, with an error in the status.
 `GSPLAT_DIRECT_RENDERING` asks for that, to compare the two or to trace a
@@ -165,6 +165,6 @@ new names only.
 | Advanced / Smooth Camera Motion | Incremental Preparation |
 | ↳ Update Colors | Colour Refresh |
 | Update Colors: Every Frame, Every Other Frame, After Sorting | Every frame, Half per frame, Off |
-| Advanced / Edge Antialiasing | Offscreen Rendering / Antialiasing |
+| Advanced / Antialiasing | Offscreen Rendering / Antialiasing |
 | Advanced / Color Precision: 8-bit, 16-bit | Offscreen Rendering / Precision: 8-bit, Half float |
 | Advanced / Idle Update Interval | Offscreen Rendering / Static Refresh Interval |

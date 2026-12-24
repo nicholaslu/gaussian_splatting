@@ -187,7 +187,7 @@ What each one costs and gains, with measurements, is in
 | ↳↳ Skip Faint Splats | 0 | Also skip splats adding up to less than this many opaque pixels; 0.1-0.25 saves 10-18% of the splat pass on Garden |
 | ↳ Smooth Camera Motion | on | Spread the sorting over several frames while the camera moves |
 | ↳↳ Update Colors | Every Other Frame | When view-dependent colors follow the moving camera: Every Frame, Every Other Frame or After Sorting |
-| ↳ Edge Antialiasing | Off | Smooth the edges where other displays cover the splats |
+| ↳ Antialiasing | Off | Smooth the edges where other displays cover the splats |
 | ↳ Color Precision | 16-bit | 16-bit keeps faint layers and highlights that 8-bit loses |
 | ↳ Idle Update Interval | 0.5 s | Time between redraws while nothing changes, for other displays moving over the splats |
 

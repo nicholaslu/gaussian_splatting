@@ -76,7 +76,7 @@ const std::vector<Expected> kLoaded = {
   {"Advanced/Skip Unseen Splats/Skip Faint Splats", "0.125"},
   {"Advanced/Smooth Camera Motion", "false"},
   {"Advanced/Smooth Camera Motion/Update Colors", "Every Frame"},
-  {"Advanced/Edge Antialiasing", "4x MSAA"},
+  {"Advanced/Antialiasing", "4x MSAA"},
   {"Advanced/Color Precision", "8-bit"},
   {"Advanced/Idle Update Interval", "2.5"},
 };
@@ -94,7 +94,7 @@ const std::vector<Expected> kDefaults = {
   {"Advanced/Skip Unseen Splats/Skip Faint Splats", "0"},
   {"Advanced/Smooth Camera Motion", "true"},
   {"Advanced/Smooth Camera Motion/Update Colors", "Every Other Frame"},
-  {"Advanced/Edge Antialiasing", "Off"},
+  {"Advanced/Antialiasing", "Off"},
   {"Advanced/Color Precision", "16-bit"},
   {"Advanced/Idle Update Interval", "0.5"},
 };
@@ -181,10 +181,10 @@ void test(const std::string & name)
     "Advanced:\n"
     "  Splat Cutoff: 3.5\n"
     "  Skip Unseen Splats:\n    Value: true\n"
-    "  Edge Antialiasing: 2x MSAA\n";
+    "  Antialiasing: 2x MSAA\n";
   const std::vector<Expected> expected = {
     {"Render Scale", "0.75"}, {"HDR/Tone Mapping", "Smooth"}, {"Advanced/Splat Cutoff", "3.5"},
-    {"Advanced/Skip Unseen Splats", "true"}, {"Advanced/Edge Antialiasing", "2x MSAA"},
+    {"Advanced/Skip Unseen Splats", "true"}, {"Advanced/Antialiasing", "2x MSAA"},
     // Not in the file under a new name.
     {"Advanced/Skip Unseen Splats/Skip Small Splats", "0.75"}, {"HDR/Exposure", "-1.5"},
     {"Render Scale/Upscaling", "Bilinear"}};
@@ -211,7 +211,7 @@ void test(const std::string & name)
     "  Antialiasing: Off\n");
   expect(
     display, {{"HDR/Tone Mapping", "Smooth"}, {"Advanced/Color Precision", "16-bit"},
-      {"Advanced/Edge Antialiasing", "Off"}}, name + ", old options");
+      {"Advanced/Antialiasing", "Off"}}, name + ", old options");
 }
 
 }  // namespace

@@ -670,8 +670,9 @@ SplatRenderer::SplatRenderer(rviz_common::Display * display)
   color_update_property_->addOption("After Sorting", 0);
 
   antialiasing_property_ = new EnumProperty(
-    "Edge Antialiasing", "Off",
-    "Smooth the edges where other displays cover the splats. Higher is slower.",
+    "Antialiasing", "Off",
+    "Smooth the edges where other displays cover the splats. The splats themselves do not "
+    "change. Higher is slower.",
     advanced);
   antialiasing_property_->addOption("Off", 1);
   antialiasing_property_->addOption("2x MSAA", 2);
@@ -750,7 +751,7 @@ void SplatRenderer::loadOldSettings(const rviz_common::Config & config)
       {"Incremental Preparation", "Colour Refresh"},
       {{"Every frame", "Every Frame"}, {"Half per frame", "Every Other Frame"},
         {"Off", "After Sorting"}}},
-    {antialiasing_property_, {"Advanced", "Edge Antialiasing"},
+    {antialiasing_property_, {"Advanced", "Antialiasing"},
       {"Offscreen Rendering", "Antialiasing"}, {}},
     {precision_property_, {"Advanced", "Color Precision"},
       {"Offscreen Rendering", "Precision"}, {{"Half float", "16-bit"}}},
@@ -2724,12 +2725,12 @@ void SplatRenderer::updateRenderTarget()
   // validation aborts the draw. See CMakeLists.txt.
   if (samples > 1 && usesMetalRenderSystem()) {
     setStatus(
-      rviz_common::properties::StatusProperty::Warn, "Edge Antialiasing",
+      rviz_common::properties::StatusProperty::Warn, "Antialiasing",
       "this build of Ogre's Metal render system cannot sample a multisampled "
       "target; drawing without MSAA");
     samples = 1;
   } else {
-    deleteStatus("Edge Antialiasing");
+    deleteStatus("Antialiasing");
   }
 #endif
   // Colors are converted after blending, so splats that need it have to be
