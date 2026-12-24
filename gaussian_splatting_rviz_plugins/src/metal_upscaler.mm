@@ -1,6 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+// The iOS Simulator SDK has no MetalFX.
+#if __has_include(<MetalFX/MetalFX.h>)
 #import <MetalFX/MetalFX.h>
+#define GSPLAT_HAS_METALFX 1
+#endif
 
 #include "gaussian_splatting_rviz_plugins/metal_upscaler.hpp"
 
@@ -18,6 +22,27 @@
 
 namespace gaussian_splatting_rviz_plugins
 {
+#ifndef GSPLAT_HAS_METALFX
+
+bool builtWithMetalFx()
+{
+  return false;
+}
+
+std::unique_ptr<MetalUpscaler> makeMetalUpscaler(
+  Ogre::RenderSystem *, Ogre::Texture *, Ogre::Texture *, std::string & reason)
+{
+  reason = "MetalFX is not available on this system";
+  return nullptr;
+}
+
+#else
+
+bool builtWithMetalFx()
+{
+  return true;
+}
+
 namespace
 {
 
@@ -133,5 +158,7 @@ std::unique_ptr<MetalUpscaler> makeMetalUpscaler(
   reason.clear();
   return std::make_unique<MetalFxUpscaler>(device, scaler);
 }
+
+#endif  // GSPLAT_HAS_METALFX
 
 }  // namespace gaussian_splatting_rviz_plugins

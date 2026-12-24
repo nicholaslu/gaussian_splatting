@@ -6,9 +6,9 @@ with an Apple M3; Garden is the full scene of 5.8 million splats.
 
 Settings that do nothing for the splats shown are hidden, and keep their value:
 the HDR group while the colors are sRGB, Upscaling without the Metal render
-system, and Color Precision where the colors need 16 bits (see
-[below](#color-precision)). HDR Output is only in builds for an RViz that can
-give its window extended range.
+system or in the iOS Simulator, which has no MetalFX, and Color Precision where
+the colors need 16 bits (see [below](#color-precision)). HDR Output is only in
+builds for an RViz that can give its window extended range.
 
 Smooth Camera Motion, Update Colors and, for 3D splats, Skip Faint Splats need
 GPU preparation, and do nothing on the CPU path.

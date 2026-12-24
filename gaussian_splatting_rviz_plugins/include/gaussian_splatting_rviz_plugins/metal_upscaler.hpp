@@ -24,6 +24,9 @@ public:
   virtual bool encode() = 0;
 };
 
+// False when built with an SDK that has no MetalFX, as the iOS Simulator's.
+bool builtWithMetalFx();
+
 // Null, with `reason` set, where MetalFX or the device cannot do it. `input`
 // and `output` are render textures of one pixel format, which outlive the
 // upscaler.

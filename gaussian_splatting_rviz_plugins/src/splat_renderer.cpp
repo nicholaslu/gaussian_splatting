@@ -181,6 +181,16 @@ bool usesMetalRenderSystem()
   return render_system && render_system->getName().find("Metal") != std::string::npos;
 }
 
+// Whether the Upscaling setting has anything to choose from.
+bool canUpscale()
+{
+#ifdef GSPLAT_HAS_METAL_PREPARATION
+  return usesMetalRenderSystem() && builtWithMetalFx();
+#else
+  return usesMetalRenderSystem();
+#endif
+}
+
 template<typename T>
 T clamp(T value, T low, T high)
 {
@@ -831,7 +841,7 @@ void SplatRenderer::initialize(
   diagnostics_ = (profile_gpu && std::strcmp(profile_gpu, "0") != 0) ||
     std::getenv("GSPLAT_PROFILE_CPU");
 
-  upscaling_property_->setHidden(!usesMetalRenderSystem());
+  upscaling_property_->setHidden(!canUpscale());
   registerOgreResources();
   if (projected_material_ && !std::getenv("GSPLAT_DISABLE_GPU_PREPARATION")) {
     const std::string shader_root =
@@ -2740,7 +2750,7 @@ void SplatRenderer::updateRenderTarget()
   // MetalFX only where there is something to enlarge. It is set up for encoded
   // colors in [0, 1], which linear ones are not.
   const bool upscale = upscaling_property_->getOptionInt() == 1 && scale < 1.0f &&
-    usesMetalRenderSystem() && color_encoding_ != kColorEncodingLinear;
+    canUpscale() && color_encoding_ != kColorEncodingLinear;
   Ogre::Viewport * main_viewport = mainViewport();
 
   // The splats are drawn into a target of their own even at full resolution:
