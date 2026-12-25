@@ -477,7 +477,7 @@ copyright notices.
     pluginlib exports, so a program that links the framework can use `raw`
     and `compressed` without pluginlib finding anything.
   - A static registry, seeded with both subscribers for both types, is
-    asked before pluginlib. It is what a static build (the iPad) would use.
+    asked before pluginlib. A static build (the iPad) has nothing else.
   - Plugins are named `gaussian_splatting_transport/raw_pub`,
     `.../compressed_sub` and so on, the same names for both message types:
     pluginlib tells them apart by base class.
@@ -534,10 +534,9 @@ copyright notices.
   - A topic `<t>/compressed` is base `<t>` with transport `compressed`.
   - `plugins_description.xml` lists both message types, so "add by topic"
     offers the display for either topic.
-  - The iPad build has no zstd yet, so there the display still derives from
-    `MessageFilterDisplay` and subscribes to the plain topic only. Adding zstd,
-    the codec and the transport to its build scripts would remove the
-    difference.
+  - The iPad build is the same, with zstd, the codec and the transport linked
+    into the application. Its transport is the library alone, without the
+    plugin library, the tools and the Python module.
 - **Checked** on Jazzy (macOS): the tests, and RViz drawing the synthetic
   stream through either topic. On Humble (Shannon), through
   `tools/check_linux_build.sh`, which now builds the package with both Ogres
@@ -720,8 +719,8 @@ Checked in rviz 14.1.19 (Jazzy):
 ### The chunk display as built
 
 `GaussianSplattingChunkDisplay` (`gaussian_splatting_chunk_display.hpp`),
-listed as `GaussianSplattingChunks`, is built wherever the transport is, so
-not yet on iPadOS.
+listed as `GaussianSplattingChunks`, is built on every platform, iPadOS
+included.
 
 - **Subscription.** It derives from `_RosTopicDisplay` and subscribes through
   the transport's `Subscriber` directly, with no tf filter. The topic is

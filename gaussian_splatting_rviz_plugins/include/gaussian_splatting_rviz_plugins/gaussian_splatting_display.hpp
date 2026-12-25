@@ -7,32 +7,18 @@
 #include <memory>
 
 #include "gaussian_splatting_msgs/msg/gaussian_splats.hpp"
-#ifdef GSPLAT_HAS_TRANSPORT
 #include "gaussian_splatting_rviz_plugins/transport_message_filter_display.hpp"
-#else
-#include "rviz_common/message_filter_display.hpp"
-#endif
 
 namespace gaussian_splatting_rviz_plugins
 {
 
 class SplatRenderer;
 
-// Subscribes through gaussian_splatting_transport, so the topic may be
-// <topic> or <topic>/compressed. The iPadOS build has no transport yet and
-// subscribes to <topic> directly.
-#ifdef GSPLAT_HAS_TRANSPORT
-template<class MessageType>
-using SplatMessageDisplay = TransportMessageFilterDisplay<MessageType>;
-#else
-template<class MessageType>
-using SplatMessageDisplay = rviz_common::MessageFilterDisplay<MessageType>;
-#endif
-
-// Shows the latest GaussianSplats message on a topic. Each message replaces
-// the last one whole: it is the shared renderer's chunk 0.
+// Shows the latest GaussianSplats message on a topic, which may be <topic> or
+// <topic>/compressed. Each message replaces the last one whole: it is the
+// shared renderer's chunk 0.
 class GaussianSplattingDisplay
-  : public SplatMessageDisplay<gaussian_splatting_msgs::msg::GaussianSplats>
+  : public TransportMessageFilterDisplay<gaussian_splatting_msgs::msg::GaussianSplats>
 {
 public:
   GaussianSplattingDisplay();

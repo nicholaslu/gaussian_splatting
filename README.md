@@ -281,3 +281,6 @@ The GPU radix sort and compaction are adapted from
 [MetalSprocketsGaussianSplats](https://github.com/schwa/MetalSprocketsGaussianSplats)
 by Jonathan Wight, under the MIT License; see
 [`THIRD_PARTY_NOTICES.md`](gaussian_splatting_rviz_plugins/THIRD_PARTY_NOTICES.md).
+The compressed transport uses Zstandard, which an application that links it
+statically has to credit; see the codec's
+[`THIRD_PARTY_NOTICES.md`](gaussian_splatting_codec/THIRD_PARTY_NOTICES.md).

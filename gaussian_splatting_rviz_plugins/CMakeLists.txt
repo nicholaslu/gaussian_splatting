@@ -14,15 +14,20 @@ find_package(rviz_ogre_vendor REQUIRED)
 find_package(pluginlib QUIET)
 find_package(ament_index_cpp REQUIRED)
 find_package(gaussian_splatting_msgs REQUIRED)
-# The display subscribes through the transport everywhere but iPadOS, whose
-# build does not have the transport (or zstd) yet and subscribes directly.
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  set(GSPLAT_TRANSPORT OFF)
+  # A prefix made before the iPadOS build had the transport lacks it.
+  find_package(gaussian_splatting_transport)
+  if(NOT gaussian_splatting_transport_FOUND)
+    message(FATAL_ERROR
+      "The displays subscribe through gaussian_splatting_transport, which was "
+      "not found in the iOS prefix. Build it there first, with what it needs: "
+      "zstd as a static library, zstd_vendor, gaussian_splatting_codec and "
+      "gaussian_splatting_transport")
+  endif()
 else()
   find_package(gaussian_splatting_transport REQUIRED)
-  find_package(std_srvs REQUIRED)
-  set(GSPLAT_TRANSPORT ON)
 endif()
+find_package(std_srvs REQUIRED)
 
 # iOS links everything into the signed application; elsewhere this stays a
 # plug-in that RViz loads.
@@ -33,7 +38,9 @@ else()
 endif()
 
 add_library(${PROJECT_NAME} ${gaussian_splatting_library_type}
+  src/chunk_assembler.cpp
   src/chunk_layout.cpp
+  src/gaussian_splatting_chunk_display.cpp
   src/gaussian_splatting_display.cpp
   src/gpu_view_preparation.cpp
   src/splat_renderer.cpp
@@ -198,23 +205,13 @@ ament_target_dependencies(${PROJECT_NAME}
   rviz_ogre_vendor
   ament_index_cpp
   gaussian_splatting_msgs
+  std_srvs
 )
+target_link_libraries(${PROJECT_NAME}
+  gaussian_splatting_transport::gaussian_splatting_transport)
 
 if(pluginlib_FOUND)
   ament_target_dependencies(${PROJECT_NAME} pluginlib)
-endif()
-
-if(GSPLAT_TRANSPORT)
-  # The chunk display needs the transport for its compressed topic, and asks
-  # for snapshots through std_srvs/Trigger.
-  target_sources(${PROJECT_NAME} PRIVATE
-    src/chunk_assembler.cpp
-    src/gaussian_splatting_chunk_display.cpp)
-  ament_target_dependencies(${PROJECT_NAME} std_srvs)
-  target_link_libraries(${PROJECT_NAME}
-    gaussian_splatting_transport::gaussian_splatting_transport)
-  # Public: the display's header picks its base class by it.
-  target_compile_definitions(${PROJECT_NAME} PUBLIC GSPLAT_HAS_TRANSPORT=1)
 endif()
 
 # A static build has no class loader to declare anything to, and pluginlib is
@@ -260,10 +257,9 @@ ament_export_dependencies(
   pluginlib
   ament_index_cpp
   gaussian_splatting_msgs
+  gaussian_splatting_transport
+  std_srvs
 )
-if(GSPLAT_TRANSPORT)
-  ament_export_dependencies(gaussian_splatting_transport std_srvs)
-endif()
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -297,25 +293,23 @@ if(BUILD_TESTING)
 
   # The chunk display's assembly of revisions, against the cases
   # tools/test_splat_chunks.py checks the Python reference with.
-  if(GSPLAT_TRANSPORT)
-    add_executable(test_chunk_assembler test/test_chunk_assembler.cpp src/chunk_assembler.cpp)
-    target_include_directories(test_chunk_assembler PRIVATE include)
-    target_compile_features(test_chunk_assembler PRIVATE cxx_std_17)
-    ament_target_dependencies(test_chunk_assembler gaussian_splatting_msgs)
-    add_test(NAME test_chunk_assembler COMMAND test_chunk_assembler)
+  add_executable(test_chunk_assembler test/test_chunk_assembler.cpp src/chunk_assembler.cpp)
+  target_include_directories(test_chunk_assembler PRIVATE include)
+  target_compile_features(test_chunk_assembler PRIVATE cxx_std_17)
+  ament_target_dependencies(test_chunk_assembler gaussian_splatting_msgs)
+  add_test(NAME test_chunk_assembler COMMAND test_chunk_assembler)
 
-    # What both displays read from old and new .rviz files.
-    add_executable(test_display_settings test/test_display_settings.cpp)
-    target_link_libraries(test_display_settings ${PROJECT_NAME})
-    if(GSPLAT_OPENGL_PREPARATION)
-      # The plug-in needs Ogre's OpenGL render system, which RViz has loaded by
-      # the time it loads the plug-in. RPATH rather than RUNPATH, which does not
-      # apply to what a library needs in turn.
-      target_link_options(test_display_settings PRIVATE
-        "-Wl,--disable-new-dtags" "-Wl,-rpath,${_ogre_prefix}/lib/OGRE:${_ogre_prefix}/lib")
-    endif()
-    add_test(NAME test_display_settings COMMAND test_display_settings)
+  # What both displays read from old and new .rviz files.
+  add_executable(test_display_settings test/test_display_settings.cpp)
+  target_link_libraries(test_display_settings ${PROJECT_NAME})
+  if(GSPLAT_OPENGL_PREPARATION)
+    # The plug-in needs Ogre's OpenGL render system, which RViz has loaded by
+    # the time it loads the plug-in. RPATH rather than RUNPATH, which does not
+    # apply to what a library needs in turn.
+    target_link_options(test_display_settings PRIVATE
+      "-Wl,--disable-new-dtags" "-Wl,-rpath,${_ogre_prefix}/lib/OGRE:${_ogre_prefix}/lib")
   endif()
+  add_test(NAME test_display_settings COMMAND test_display_settings)
 
   if(GSPLAT_METAL_PREPARATION AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # Runs the GPU kernels and the CPU path on identical synthetic views and

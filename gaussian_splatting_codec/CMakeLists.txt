@@ -9,12 +9,16 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
+# Shared unless asked otherwise; a static build (iPadOS) links it into the
+# application.
+option(BUILD_SHARED_LIBS "Build shared libraries" ON)
+
 find_package(ament_cmake REQUIRED)
 find_package(zstd_vendor REQUIRED)
 find_package(zstd REQUIRED)
 
 # The payload formats of CompressedGaussianSplats, without ROS.
-add_library(${PROJECT_NAME} SHARED src/codec.cpp)
+add_library(${PROJECT_NAME} src/codec.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
@@ -31,11 +35,20 @@ install(TARGETS ${PROJECT_NAME} EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin)
+install(FILES THIRD_PARTY_NOTICES.md DESTINATION share/${PROJECT_NAME})
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
+if(NOT BUILD_SHARED_LIBS)
+  # An archive leaves zstd to whatever links it, so its users need zstd::zstd.
+  # The vendor package comes first: it carries the module that defines it.
+  ament_export_dependencies(zstd_vendor zstd)
+endif()
 
-add_executable(benchmark_codec test/benchmark_codec.cpp)
-target_link_libraries(benchmark_codec ${PROJECT_NAME})
-install(TARGETS benchmark_codec DESTINATION lib/${PROJECT_NAME})
+# A command-line tool is no use on iPadOS.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_executable(benchmark_codec test/benchmark_codec.cpp)
+  target_link_libraries(benchmark_codec ${PROJECT_NAME})
+  install(TARGETS benchmark_codec DESTINATION lib/${PROJECT_NAME})
+endif()
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

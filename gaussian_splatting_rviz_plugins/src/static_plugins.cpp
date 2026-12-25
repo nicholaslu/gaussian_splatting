@@ -17,10 +17,8 @@
 #include <QString>
 #include <QStringList>
 
-#include "gaussian_splatting_rviz_plugins/gaussian_splatting_display.hpp"
-#ifdef GSPLAT_HAS_TRANSPORT
 #include "gaussian_splatting_rviz_plugins/gaussian_splatting_chunk_display.hpp"
-#endif
+#include "gaussian_splatting_rviz_plugins/gaussian_splatting_display.hpp"
 #include "rviz_common/display.hpp"
 #include "rviz_common/factory/static_plugin_registry.hpp"
 
@@ -29,25 +27,27 @@ namespace gaussian_splatting_rviz_plugins
 
 void registerStaticPlugins()
 {
-  // The same five things plugins_description.xml says, in the form a linked
-  // build can read: the base class, the class id, the package the icon and the
-  // manifest belong to, the short name, and what it is.
+  // What plugins_description.xml says, in the form a linked build can read: the
+  // base class, the class id, the package the icon and the manifest belong to,
+  // the short name, what it is, and the types of the topics it can show.
   rviz_common::registerStaticPlugin<rviz_common::Display, GaussianSplattingDisplay>(
     QStringLiteral("rviz_common::Display"),
     QStringLiteral("gaussian_splatting_rviz_plugins/GaussianSplatting"),
     QStringLiteral("gaussian_splatting_rviz_plugins"),
     QStringLiteral("GaussianSplatting"),
     QStringLiteral("Displays Gaussian splatting."),
-    QStringList{QStringLiteral("gaussian_splatting_msgs/msg/GaussianSplats")});
-#ifdef GSPLAT_HAS_TRANSPORT
+    QStringList{
+      QStringLiteral("gaussian_splatting_msgs/msg/GaussianSplats"),
+      QStringLiteral("gaussian_splatting_msgs/msg/CompressedGaussianSplats")});
   rviz_common::registerStaticPlugin<rviz_common::Display, GaussianSplattingChunkDisplay>(
     QStringLiteral("rviz_common::Display"),
     QStringLiteral("gaussian_splatting_rviz_plugins/GaussianSplattingChunks"),
     QStringLiteral("gaussian_splatting_rviz_plugins"),
     QStringLiteral("GaussianSplattingChunks"),
     QStringLiteral("Displays a Gaussian splatting map streamed in chunks."),
-    QStringList{QStringLiteral("gaussian_splatting_msgs/msg/GaussianSplatsChunks")});
-#endif
+    QStringList{
+      QStringLiteral("gaussian_splatting_msgs/msg/GaussianSplatsChunks"),
+      QStringLiteral("gaussian_splatting_msgs/msg/CompressedGaussianSplatsChunks")});
 }
 
 }  // namespace gaussian_splatting_rviz_plugins
